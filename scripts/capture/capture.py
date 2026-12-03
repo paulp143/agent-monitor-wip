@@ -421,6 +421,8 @@ FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
 PATH_KEYS = ("file_path", "notebook_path", "path", "TargetFile", "AbsolutePath", "destination", "new_path", "Cwd", "cwd")
 PATH_KEY_RE = re.compile(r"(?i)(path|paths|file|files|dir|dirs|directory|directories|cwd|destination|uri|url)$")
 FILE_KINDS = ("edit", "delete", "move", "read", "search")
+EXECUTE_KEYS = frozenset({"command", "CommandLine", "Cwd", "cwd", "SafeToAutoRun", "WaitMsBeforeAsync",
+                          "description", "Description", "timeout"})
 
 
 def suspicious_path(p: str) -> bool:
@@ -450,6 +452,20 @@ def iter_strings(o, key=None, top=True) -> "list[tuple[str | None, str]]":
             out += iter_strings(x, key, top=False)
     elif isinstance(o, str):
         out.append((key, o))
+    return out
+
+
+def find_command_values(raw) -> list:
+    """Werte unter den Schlüsseln command/commandLine (ohne Beachtung der Groß-/Kleinschreibung), auf jeder Ebene."""
+    out: list = []
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, str) and k.lower() in ("command", "commandline"):
+                out.append(v)
+            out += find_command_values(v)
+    elif isinstance(raw, list):
+        for x in raw:
+            out += find_command_values(x)
     return out
 
 
@@ -546,7 +562,7 @@ def acp_permission_allowed(tool_call: dict, allow_command, allow_kinds: "list[st
         raw = {}
     if not isinstance(raw, dict):
         return False, "rawInput not an object"
-    cmds = [raw[k] for k in ("command", "CommandLine") if k in raw]
+    cmds = find_command_values(raw)
     if kind == "execute" and not cmds:
         return False, "no command"
     for cmd in cmds:
@@ -565,6 +581,8 @@ def acp_permission_allowed(tool_call: dict, allow_command, allow_kinds: "list[st
     for p in paths:
         if not path_in_sandbox(p, sandbox):
             return False, "path outside sandbox"
+    if kind == "execute" and not set(raw) <= EXECUTE_KEYS:
+        return False, "unexpected key for execute"
     if kind in FILE_KINDS and not paths:
         if kind == "search" and not raw and not locations:
             return True, ""  # agy sucht ohne Pfadangabe im cwd, also in der Sandbox

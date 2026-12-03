@@ -628,6 +628,26 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
 
+    def test_acp_execute_command_and_keys(self):
+        """E2: Befehle auf jeder Ebene prüfen, bei execute nur bekannte Schlüssel auf oberster Ebene."""
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        allowed = capture.acp_permission_allowed
+        ex = ["execute"]
+        cases = [
+            ("commandLine neben command", {"kind": "execute", "rawInput": {"command": "ls", "commandLine": "rm -rf /"}}, "ls", ex, (False, "command not allowed")),
+            ("command verschachtelt", {"kind": "execute", "rawInput": {"command": "ls", "opts": {"command": "rm x"}}}, "ls", ex, (False, "command not allowed")),
+            ("unbekannter Schlüssel bei execute", {"kind": "execute", "rawInput": {"command": "ls", "script": "x"}}, "ls", ex, (False, "unexpected key for execute")),
+            ("erlaubte Schlüssel bei execute", {"kind": "execute", "rawInput": {"CommandLine": "ls", "Cwd": sandbox, "SafeToAutoRun": True}}, "ls", ex, (True, "")),
+        ]
+        for name, tool_call, allow_command, kinds, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
+
+    def test_find_command_values_all_levels(self):
+        found = capture.find_command_values({"command": "ls", "x": [{"CommandLine": "a"}], "y": {"Command": "b", "z": 1}})
+        self.assertCountEqual(found, ["ls", "a", "b"])
+
     def test_iter_strings(self):
         obj = {"command": "rm -rf ~", "nested": {"command": "x/y"}, "list": [{"a": "b"}, "c"]}
         self.assertCountEqual(capture.iter_strings(obj), [("command", "x/y"), ("a", "b"), ("list", "c")])

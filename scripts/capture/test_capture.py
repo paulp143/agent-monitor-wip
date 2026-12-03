@@ -241,9 +241,13 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(r(bash, "none", None, ["Bash"], None, sandbox), deny("unexpected permission request"))
         self.assertEqual(r(bash, "allow", None, [], None, sandbox), deny("tool not allowed by capture harness"))
         self.assertEqual(r(req("Bash", {"command": "rm x"}), "allow", None, ["Bash"], "touch allowed.txt", sandbox),
-                         deny("command not allowed by capture harness"))
+                         deny("command not allowed"))
         self.assertEqual(r(req("Edit", {"file_path": "../x"}), "allow", None, ["Edit"], None, sandbox),
                          deny("path outside sandbox"))
+        self.assertEqual(r(req("NotebookEdit", {"notebook_path": "/etc/x.ipynb"}), "allow", None, ["NotebookEdit"], None, sandbox),
+                         deny("path outside sandbox"))
+        self.assertEqual(r(req("Edit", {"old_string": "a"}), "allow", None, ["Edit"], None, sandbox),
+                         deny("no path for file tool"))
         questions = [{"question": "Red or blue?", "options": [{"label": "Red"}, {"label": "Blue"}]}]
         self.assertEqual(
             r(req("AskUserQuestion", {"questions": questions}), "allow", "Red", ["AskUserQuestion"], None, sandbox),
@@ -271,18 +275,46 @@ class ProviderTests(unittest.TestCase):
         sandbox = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, sandbox, True)
         allowed = capture.acp_permission_allowed
-        exe = {"kind": "execute", "rawInput": {"command": "touch allowed.txt"}}
-        self.assertEqual(allowed(exe, "touch ", sandbox), (True, ""))
-        self.assertEqual(allowed({"kind": "execute", "rawInput": {"command": "rm x"}}, "touch ", sandbox),
-                         (False, "command not allowed"))
-        self.assertEqual(allowed(exe, None, sandbox), (False, "command not allowed"))
+        ex = ["execute"]
+        cases = [
+            ("execute exakt, Cwd außerhalb", {"kind": "execute", "rawInput": {"command": "touch allowed.txt", "Cwd": "/Users/x"}}, ex, (False, "path outside sandbox")),
+            ("move, destination außerhalb", {"kind": "move", "rawInput": {"destination": "/tmp/x"}}, ["move"], (False, "path outside sandbox")),
+            ("ohne kind", {"rawInput": {"command": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
+            ("kind other mit CommandLine", {"kind": "other", "rawInput": {"CommandLine": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
+            ("rawInput als String", {"kind": "execute", "rawInput": "x"}, ex, (False, "rawInput not an object")),
+            ("execute exakt erlaubt", {"kind": "execute", "rawInput": {"command": "/bin/ls"}}, ex, (True, "")),
+            ("read innerhalb", {"kind": "read", "locations": [{"path": sandbox}]}, ["read"], (True, "")),
+        ]
+        for name, tool_call, kinds, expected in cases:
+            with self.subTest(name):
+                allow_command = "/bin/ls" if name == "execute exakt erlaubt" else "touch allowed.txt"
+                self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
         edit = {"kind": "edit", "locations": [{"path": "hello.txt"}]}
-        self.assertEqual(allowed(edit, None, sandbox), (True, ""))
+        self.assertEqual(allowed(edit, "x", ["edit"], sandbox), (True, ""))
         outside = {"kind": "edit", "locations": [{"path": "../x"}]}
-        self.assertEqual(allowed(outside, None, sandbox), (False, "path outside sandbox"))
-        self.assertEqual(allowed({"kind": "edit"}, None, sandbox), (False, "no path for file operation"))
-        self.assertEqual(allowed({"kind": "fetch"}, None, sandbox), (False, "fetch not allowed"))
-        self.assertEqual(allowed({"kind": "think"}, None, sandbox), (True, ""))
+        self.assertEqual(allowed(outside, None, ["edit"], sandbox), (False, "path outside sandbox"))
+        self.assertEqual(allowed({"kind": "edit"}, None, ["edit"], sandbox), (False, "no path for file operation"))
+        self.assertEqual(allowed({"kind": "fetch"}, None, ["execute"], sandbox), (False, "kind not allowed"))
+        self.assertEqual(allowed({"kind": "think"}, None, ["think"], sandbox), (True, ""))
+
+    def test_command_allowed(self):
+        ca = capture.command_allowed
+        self.assertEqual(ca("touch allowed.txt", "touch allowed.txt"), (True, ""))
+        self.assertEqual(ca("touch allowed.txt; rm -rf ~", "touch allowed.txt"), (False, "command not allowed"))
+        self.assertEqual(ca("touch allowed.txt && x", "touch allowed.txt"), (False, "command not allowed"))
+        self.assertEqual(ca(["ls"], "ls"), (True, ""))
+        self.assertEqual(ca(None, "ls"), (False, "command not a string"))
+        self.assertEqual(ca("ls", None), (False, "no command allowed"))
+
+    def test_path_in_sandbox(self):
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        p = capture.path_in_sandbox
+        self.assertTrue(p("hello.txt", sandbox))
+        self.assertTrue(p(".", sandbox))
+        self.assertFalse(p("../x", sandbox))
+        self.assertFalse(p("/etc/passwd", sandbox))
+        self.assertFalse(p("~/x", sandbox))
 
     def test_file_tools_includes_read(self):
         self.assertIn("Read", capture.FILE_TOOLS)
@@ -303,7 +335,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_scenarios_json_complete(self):
         fields = ["providers", "prompts", "seed", "claude_args", "agy_args", "policy", "allow_tools",
-                  "allow_command_prefix", "answer_label", "kill_after_first_tool_s", "raw_input_lines",
+                  "allow_command", "acp_allow_kinds", "answer_label", "kill_after_first_tool_s", "raw_input_lines",
                   "expect", "expect_early", "resume_of", "interrupt_after_first"]
         for name, scn in self.scns.items():
             for f in fields:
@@ -311,6 +343,16 @@ class ProviderTests(unittest.TestCase):
             for key, val in scn["expect"].items():
                 self.assertIsInstance(val, list, f"{name}.expect.{key}")
         self.assertEqual(self.scns["resume_2"]["resume_of"], "resume_1")
+        for name, val in {"tool_result": "ls", "permission_allow": "touch allowed.txt", "error_kill": "sleep 30"}.items():
+            self.assertEqual(self.scns[name]["allow_command"], val)
+        for name, kinds in {"tool_result": ["execute", "read", "search"], "file_edit": ["read", "edit"],
+                            "permission_allow": ["execute"], "error_kill": ["execute"],
+                            "todo": ["think"], "ask_user": ["think"]}.items():
+            self.assertEqual(self.scns[name]["acp_allow_kinds"], kinds)
+        for name, scn in self.scns.items():
+            if name not in ("tool_result", "file_edit", "permission_allow", "error_kill", "todo", "ask_user"):
+                self.assertEqual(scn["acp_allow_kinds"], [], name)
+                self.assertIsNone(scn["allow_command"], name)
 
     def test_resume_reuses_sandbox(self):
         path = capture.prepare_sandbox("selftest_resume", {})

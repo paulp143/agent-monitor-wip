@@ -390,7 +390,30 @@ def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
 FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
 
 
-def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "list[str]", allow_command_prefix, sandbox: str) -> dict:
+PATH_KEYS = ("file_path", "notebook_path", "path", "TargetFile", "AbsolutePath", "destination", "new_path", "Cwd", "cwd")
+
+
+def path_in_sandbox(p: str, sandbox: str) -> bool:
+    if p.startswith("~"):
+        p = os.path.expanduser(p)
+    rp = os.path.realpath(os.path.join(sandbox, p))
+    rs = os.path.realpath(sandbox)
+    return rp == rs or rp.startswith(rs + os.sep)
+
+
+def command_allowed(cmd, allow_command) -> "tuple[bool, str]":
+    if isinstance(cmd, list):
+        cmd = " ".join(map(str, cmd))
+    if not isinstance(cmd, str):
+        return False, "command not a string"
+    if allow_command is None:
+        return False, "no command allowed"
+    if cmd.strip() != allow_command:
+        return False, "command not allowed"
+    return True, ""
+
+
+def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "list[str]", allow_command, sandbox: str) -> dict:
     rid = req["request_id"]
     r = req["request"]
     tool = r["tool_name"]
@@ -408,11 +431,15 @@ def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "
         return deny("Denied by capture harness")
     if tool not in allow_tools:
         return deny("tool not allowed by capture harness")
-    if tool == "Bash" and allow_command_prefix and not str(inp.get("command", "")).startswith(allow_command_prefix):
-        return deny("command not allowed by capture harness")
-    if tool in FILE_TOOLS and "file_path" in inp:
-        target = os.path.realpath(os.path.join(sandbox, inp["file_path"]))
-        if not target.startswith(os.path.realpath(sandbox) + os.sep):
+    if tool == "Bash":
+        ok, reason = command_allowed(inp.get("command"), allow_command)
+        if not ok:
+            return deny(reason)
+    if tool in FILE_TOOLS:
+        path = next((inp[k] for k in ("file_path", "notebook_path", "path") if k in inp), None)
+        if not isinstance(path, str):
+            return deny("no path for file tool")
+        if not path_in_sandbox(path, sandbox):
             return deny("path outside sandbox")
     if tool == "AskUserQuestion":
         questions = inp.get("questions", [])
@@ -439,27 +466,31 @@ def acp_choose_option(options: "list[dict]", policy: str) -> "str | None":
     return None
 
 
-def acp_permission_allowed(tool_call: dict, allow_command_prefix, sandbox: str) -> "tuple[bool, str]":
+def acp_permission_allowed(tool_call: dict, allow_command, allow_kinds: "list[str]", sandbox: str) -> "tuple[bool, str]":
     kind = tool_call.get("kind")
-    raw = tool_call.get("rawInput") or {}
+    if kind not in allow_kinds:
+        return False, "kind not allowed"
+    raw = tool_call.get("rawInput")
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        return False, "rawInput not an object"
+    if kind == "execute" or "command" in raw or "CommandLine" in raw:
+        ok, reason = command_allowed(raw.get("command", raw.get("CommandLine")), allow_command)
+        if not ok:
+            return False, reason
     paths = [loc["path"] for loc in (tool_call.get("locations") or []) if isinstance(loc, dict) and isinstance(loc.get("path"), str)]
-    for key in ("file_path", "path"):
-        if isinstance(raw.get(key), str):
-            paths.append(raw[key])
-    root = os.path.realpath(sandbox) + os.sep
+    paths += [raw[k] for k in PATH_KEYS if isinstance(raw.get(k), str)]
+    for k, v in raw.items():
+        if k in ("command", "CommandLine") or not isinstance(v, str):
+            continue
+        if v.startswith(("/", "~")) or ".." in v:
+            paths.append(v)
     for p in paths:
-        if not os.path.realpath(os.path.join(sandbox, p)).startswith(root):
+        if not path_in_sandbox(p, sandbox):
             return False, "path outside sandbox"
-    if kind == "execute":
-        cmd = raw.get("command")
-        if isinstance(cmd, list):
-            cmd = " ".join(str(part) for part in cmd)
-        if not allow_command_prefix or not isinstance(cmd, str) or not cmd.startswith(allow_command_prefix):
-            return False, "command not allowed"
     if kind in ("edit", "delete", "move") and not paths:
         return False, "no path for file operation"
-    if kind == "fetch":
-        return False, "fetch not allowed"
     return True, ""
 
 
@@ -512,7 +543,7 @@ def run_claude(proc, q, tee, scn, sandbox, policy, opts, deadline):
         if t == "system" and obj.get("subtype") == "init":
             info["session_id"] = obj.get("session_id")
         if t == "control_request" and obj.get("request", {}).get("subtype") == "can_use_tool":
-            send(proc, claude_permission_reply(obj, policy, scn["answer_label"], scn["allow_tools"], scn["allow_command_prefix"], sandbox), tee)
+            send(proc, claude_permission_reply(obj, policy, scn["answer_label"], scn["allow_tools"], scn["allow_command"], sandbox), tee)
         elif t == "control_request":
             send(proc, {"type": "control_response", "response": {"subtype": "error", "request_id": obj.get("request_id"), "error": "unsupported by capture harness"}}, tee)
         if scn["interrupt_after_first"] and not interrupted and t in (scn["interrupt_after_first"], "assistant"):
@@ -639,7 +670,7 @@ class AcpSession:
             tool_call = {**self.tool_calls.get(tool_call_id, {}), **tool_call_params}
             policy = self.policy
             if policy == "allow":
-                ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command_prefix"], self.sandbox)
+                ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
                 if not ok:
                     policy = "deny"
                     self.tee.write("meta", {"acp_guard_denied": reason, "toolCallId": tool_call_id})

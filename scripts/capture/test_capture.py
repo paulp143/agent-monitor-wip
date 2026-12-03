@@ -1,7 +1,9 @@
 import contextlib
+import copy
 import io
 import json
 import os
+import queue
 import shutil
 import stat
 import sys
@@ -32,6 +34,120 @@ class _StubStdin:
 class _StubProc:
     def __init__(self):
         self.stdin = _StubStdin()
+
+
+def run_fake(provider, mode, scenario, policy=None, extra=(), resume_id=None, scn_patch=None):
+    """Fährt einen Lauf gegen fake_cli.py. Liefert (flags, info, records, sandbox, term)."""
+    scn = copy.deepcopy(capture.load_scenarios()[scenario])
+    scn.update(scn_patch or {})
+    pol = policy or scn["policy"]
+    sandbox = capture.prepare_sandbox("selftest_fake", scn["seed"])
+    raw = tempfile.mkdtemp()
+    try:
+        tee = capture.Tee(os.path.join(raw, "run.ndjson"), time.monotonic())
+        proc = capture.spawn([sys.executable, "-I", capture.FAKE_CLI, mode, *extra], sandbox, capture.build_env())
+        q: queue.Queue = queue.Queue()
+        readers = capture.start_readers(proc, q, tee, out_dir="a2c" if provider == "agy-acp" else "out")
+        deadline = time.monotonic() + 10
+        if provider == "agy-acp":
+            flags, info = capture.run_agy_acp(proc, q, tee, scn, sandbox, pol, resume_id, deadline)
+        else:
+            flags, info = capture.run_agy_stream(proc, q, tee, scn, deadline)
+        term = capture.terminate(proc, already_killed=info["killed"])
+        capture._finish(proc, readers)
+        tee.close()
+        return flags, info, _read_records(os.path.join(raw, "run.ndjson")), sandbox, term
+    finally:
+        shutil.rmtree(raw, ignore_errors=True)
+
+
+def _c2a(records):
+    return [r["line"] for r in records if r["dir"] == "c2a" and isinstance(r["line"], dict)]
+
+
+def _reply_to(records, rid):
+    return next(m for m in _c2a(records) if m.get("id") == rid and "method" not in m)
+
+
+class FakeCliTests(unittest.TestCase):
+    def test_acp_happy_path(self):
+        flags, info, recs, _, _ = run_fake("agy-acp", "acp_happy", "text")
+        self.assertEqual(flags, set())
+        self.assertEqual(info["session_id"], "s-1")
+        expect = capture.load_scenarios()["text"]["expect"]["agy-acp"]
+        self.assertTrue(set(expect) <= info["found_markers"])
+        sent = [m for m in _c2a(recs) if "method" in m]
+        self.assertEqual([m["method"] for m in sent], ["initialize", "session/new", "session/prompt"])
+        self.assertEqual(sent[2]["params"]["sessionId"], "s-1")
+
+    def test_acp_permission_allow_deny_and_guard(self):
+        with self.subTest("allow"):
+            flags, _, recs, sandbox, _ = run_fake("agy-acp", "acp_permission", "permission_allow")
+            self.assertEqual(_reply_to(recs, "perm-1")["result"]["outcome"]["optionId"], "a1")
+            self.assertTrue(os.path.exists(os.path.join(sandbox, "allowed.txt")))
+            self.assertEqual(flags, set())
+        with self.subTest("policy deny"):
+            flags, _, recs, sandbox, _ = run_fake("agy-acp", "acp_permission", "permission_allow", policy="deny")
+            self.assertEqual(_reply_to(recs, "perm-1")["result"]["outcome"]["optionId"], "r1")
+            self.assertFalse(os.path.exists(os.path.join(sandbox, "allowed.txt")))
+        with self.subTest("guard denies non-exact command"):
+            flags, _, recs, sandbox, _ = run_fake("agy-acp", "acp_permission", "permission_allow",
+                                                  extra=("touch allowed.txt; rm -rf x",))
+            self.assertEqual(_reply_to(recs, "perm-1")["result"]["outcome"]["optionId"], "r1")
+            self.assertTrue(any(r["dir"] == "meta" and "acp_guard_denied" in r["line"] for r in recs))
+            self.assertFalse(os.path.exists(os.path.join(sandbox, "allowed.txt")))
+
+    def test_acp_malformed_no_crash(self):
+        flags, _, recs, _, _ = run_fake("agy-acp", "acp_malformed", "permission_allow")
+        self.assertEqual(_reply_to(recs, 4)["error"]["code"], -32601)
+        self.assertEqual(_reply_to(recs, 3)["result"]["outcome"]["outcome"], "cancelled")
+        self.assertNotIn(capture.EXIT_HARNESS_ERROR, flags)
+
+    def test_acp_error_paths(self):
+        with self.subTest("prompt error"):
+            flags, info, _, _, _ = run_fake("agy-acp", "acp_prompt_error", "text")
+            self.assertIn(capture.EXIT_EARLY, flags)
+            self.assertIn("error:session/prompt", info["found_markers"])
+        with self.subTest("crash"):
+            flags, _, _, _, _ = run_fake("agy-acp", "acp_crash", "text")
+            self.assertIn(capture.EXIT_EARLY, flags)
+        with self.subTest("auth"):
+            flags, _, recs, _, _ = run_fake("agy-acp", "acp_auth", "text")
+            self.assertEqual(flags, {capture.EXIT_EARLY})
+            self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
+
+    def test_acp_kill_and_cancel(self):
+        with self.subTest("kill"):
+            flags, info, _, _, _ = run_fake("agy-acp", "acp_kill", "error_kill", scn_patch={"kill_after_first_tool_s": 0.1})
+            self.assertTrue(info["killed"])
+            self.assertEqual(flags, set())
+        with self.subTest("cancel"):
+            flags, _, recs, _, _ = run_fake("agy-acp", "acp_happy", "cancel")
+            cancels = [m for m in _c2a(recs) if m.get("method") == "session/cancel"]
+            self.assertGreaterEqual(len(cancels), 1)
+            for m in cancels:
+                self.assertEqual(m["params"]["sessionId"], "s-1")
+            new_id = next(m["id"] for m in _c2a(recs) if m.get("method") == "session/new")
+            new_resp = next(i for i, r in enumerate(recs) if r["dir"] == "a2c" and r["line"].get("id") == new_id)
+            first_cancel = next(i for i, r in enumerate(recs) if r["dir"] == "c2a" and isinstance(r["line"], dict)
+                                and r["line"].get("method") == "session/cancel")
+            self.assertGreater(first_cancel, new_resp)
+            self.assertEqual(flags, set())
+
+    def test_agy_stream_paths(self):
+        with self.subTest("happy"):
+            flags, info, _, _, _ = run_fake("agy-stream", "agy_stream_happy", "text")
+            self.assertEqual(info["session_id"], "c-1")
+            self.assertTrue({"init", "step_update", "result"} <= info["found_markers"])
+            self.assertEqual(flags, set())
+        with self.subTest("kill"):
+            flags, info, _, _, _ = run_fake("agy-stream", "agy_stream_kill", "error_kill", scn_patch={"kill_after_first_tool_s": 0.1})
+            self.assertTrue(info["killed"])
+        with self.subTest("bad input"):
+            flags, _, recs, _, _ = run_fake("agy-stream", "agy_stream_happy", "error_bad_input")
+            self.assertEqual(flags, set())
+            first_in = next(r for r in recs if r["dir"] == "in")
+            self.assertEqual(first_in["line"], "not json")
 
 
 class CoreTests(unittest.TestCase):

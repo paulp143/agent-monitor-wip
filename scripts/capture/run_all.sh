@@ -77,6 +77,7 @@ for scn in $SCENARIOS; do
     row_cost="$(python3 -I -c 'import sys; print(float(sys.argv[1]) + float(sys.argv[2]))' "$row_cost" "$cost")"
     TOTAL="$(python3 -I -c 'import sys; print(float(sys.argv[1]) + float(sys.argv[2]))' "$TOTAL" "$cost")"
     if [ "$rc" = "6" ]; then ABORT="REPO_DIRTY"; break; fi
+    if [ "$rc" = "8" ]; then ABORT="AUTH"; break; fi
     if over_budget; then break; fi
     case "$rc" in 3|4|5) ;; *) break;; esac
     # ask_user und thinking: ein fehlender Marker ist ein Befund, keine Wiederholung.
@@ -95,6 +96,7 @@ echo ""
 printf "Szenario | Versuche | Exit | cost_usd\n"
 printf "%b" "$ROWS"
 echo "Gesamtsumme: $TOTAL USD (Kappe: $CAP USD, 0 = aus)"
+if [ "$ABORT" = "AUTH" ]; then echo "AUTH: agy acp --login bzw. agy-Anmeldung nötig" >&2; exit 8; fi
 if [ -n "$ABORT" ]; then
   echo "ABBRUCH: $ABORT (Exit 6), Lauf gestoppt."
   exit 6

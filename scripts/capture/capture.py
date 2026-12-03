@@ -23,16 +23,19 @@ RAW_ROOT = "/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-raw"
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = str(pathlib.Path(HERE).parents[1])
 FAKE_CLI = os.path.join(HERE, "fake_cli.py")
-EXIT_OK, EXIT_GUARD, EXIT_TIMEOUT, EXIT_MARKER_MISSING, EXIT_EARLY, EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR = 0, 2, 3, 4, 5, 6, 7
-EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # erster zutreffender gewinnt
+EXIT_OK, EXIT_GUARD, EXIT_TIMEOUT, EXIT_MARKER_MISSING, EXIT_EARLY, EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_AUTH = 0, 2, 3, 4, 5, 6, 7, 8
+EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_AUTH, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # erster zutreffender gewinnt
 IDLE_TIMEOUT_S = 45
 TERM_GRACE_S = 5
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
 SEED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SET_ENV_KEY_RE = re.compile(r"^CLAUDE_CODE_ENABLE_[A-Z_]+$")
 RESUME_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-FORBIDDEN_ARGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--bare",
-                  "bypassPermissions", "--add-dir", "--settings", "--mcp-config", "--allowedTools", "--allowed-tools")
+# Flags, die Isolation und Freigaben steuern. Sie gehören nur in scenarios.json und die Basis-argv, nie in --extra-arg.
+FORBIDDEN_FLAGS = ("--bare", "--add-dir", "--settings", "--mcp-config", "--allowedTools", "--allowed-tools",
+                   "--permission-mode", "--permission-prompt-tool", "--setting-sources", "--plugin-dir", "--agents",
+                   "--mode", "--strict-mcp-config", "--disable-slash-commands", "--max-budget-usd")
+FORBIDDEN_SUBSTRINGS = ("--dangerously", "--allow-dangerously-skip-permissions", "bypassPermissions")
 ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
 DEFAULT_CONFIG = {
     "budget_cap_usd": 4.0,
@@ -248,7 +251,7 @@ def record_ext(provider: str) -> str:
 
 
 def _parse_args(argv):
-    p = argparse.ArgumentParser(description="S0 Mitschnitt-Gerüst")
+    p = argparse.ArgumentParser(description="S0 Mitschnitt-Gerüst", allow_abbrev=False)
     p.add_argument("--provider", required=True, choices=PROVIDERS)
     p.add_argument("--scenario", required=True)
     p.add_argument("--model")
@@ -835,7 +838,7 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
         kind, res = s.call("session/new", {"cwd": sandbox, "mcpServers": []})
         if kind == "error" and acp_is_auth_error(res):
             tee.write("meta", {"auth_required": True})
-            s.flags.add(EXIT_EARLY)
+            s.flags.add(EXIT_AUTH)
             return s.flags, _acp_info(s)
         if kind == "result":
             s.session_id = (res or {}).get("sessionId")
@@ -845,7 +848,7 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
         kind, res = s.call("session/prompt", {"sessionId": s.session_id, "prompt": [{"type": "text", "text": text}]})
         if kind == "error" and acp_is_auth_error(res):
             tee.write("meta", {"auth_required": True})
-            s.flags.add(EXIT_EARLY)
+            s.flags.add(EXIT_AUTH)
             break
         if not s.check(kind, early):
             break
@@ -902,7 +905,7 @@ def main(argv: "list[str] | None" = None) -> int:
     set_env = parse_set_env(args.set_env)
     if set_env is None:
         return EXIT_GUARD
-    if any(bad in extra for extra in args.extra_args for bad in FORBIDDEN_ARGS):
+    if any(e.split("=", 1)[0] in FORBIDDEN_FLAGS or any(x in e for x in FORBIDDEN_SUBSTRINGS) for e in args.extra_args):
         return EXIT_GUARD
     if args.provider == "selftest":
         return run_selftest(args)

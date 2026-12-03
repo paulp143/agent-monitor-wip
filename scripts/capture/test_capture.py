@@ -126,9 +126,9 @@ class FakeCliTests(unittest.TestCase):
             self.assertEqual(info["exit"], 5)
         with self.subTest("auth"):
             flags, info, recs, _, _ = run_fake("agy-acp", "acp_auth", "text")
-            self.assertEqual(flags, {capture.EXIT_EARLY})
+            self.assertEqual(flags, {capture.EXIT_AUTH})
             self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
-            self.assertEqual(info["exit"], 5)
+            self.assertEqual(info["exit"], capture.EXIT_AUTH)
 
     def test_acp_kill_and_cancel(self):
         with self.subTest("kill"):
@@ -320,6 +320,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(capture.pick_exit({6, 5}), 6)
         self.assertEqual(capture.pick_exit({7, 4}), 7)
         self.assertEqual(capture.pick_exit(set()), 0)
+        self.assertEqual(capture.pick_exit({8, 2}), 8)
+        self.assertEqual(capture.pick_exit({8, 7}), 7)
 
 
 class ProviderTests(unittest.TestCase):
@@ -371,11 +373,11 @@ class ProviderTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = capture.main(
                 ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", self.raw,
-                 "--extra-arg=--setting-sources", "--extra-arg="]
+                 "--extra-arg=--include-partial-messages", "--extra-arg="]
             )
         self.assertEqual(rc, 0)
         argv = json.loads(buf.getvalue())["argv"]
-        self.assertEqual(argv[-2:], ["--setting-sources", ""])
+        self.assertEqual(argv[-2:], ["--include-partial-messages", ""])
 
     def test_set_env_rejects_unknown_key(self):
         for bad in ("PATH=/x", "CLAUDE_CODE_ENABLE_tasks=1", "CLAUDE_CODE_ENABLE_TASKS"):
@@ -621,6 +623,28 @@ class ProviderTests(unittest.TestCase):
                 rc = capture.main(["--provider", "claude", "--scenario", "text", "--dry-run",
                                    "--raw-dir", self.raw, bad])
                 self.assertEqual(rc, capture.EXIT_GUARD)
+
+    def test_forbidden_flag_names_and_substrings(self):
+        for bad in ("--mode=x", "--setting-sources=user", "--permission-mode=acceptEdits", "--max-budget-usd=9",
+                    "--plugin-dir=/x", "--strict-mcp-config", "--dangerously", "--allow-dangerously-skip-permissions"):
+            with self.subTest(bad):
+                rc = capture.main(["--provider", "claude", "--scenario", "text", "--dry-run",
+                                   "--raw-dir", self.raw, f"--extra-arg={bad}"])
+                self.assertEqual(rc, capture.EXIT_GUARD)
+
+    def test_allowed_extra_args_pass_dry_run(self):
+        for ok in ("--model", "--safe-mode"):
+            with self.subTest(ok):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = capture.main(["--provider", "claude", "--scenario", "text", "--dry-run",
+                                       "--raw-dir", self.raw, f"--extra-arg={ok}"])
+                self.assertEqual(rc, capture.EXIT_OK)
+
+    def test_allow_abbrev_disabled(self):
+        with self.assertRaises(SystemExit) as cm:
+            capture.main(["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", self.raw,
+                          "--ta", "x"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_resume_id_must_be_plain(self):
         os.makedirs(os.path.join(self.raw, "claude"))

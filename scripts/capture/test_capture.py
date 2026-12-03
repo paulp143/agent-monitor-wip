@@ -212,6 +212,23 @@ class ProviderTests(unittest.TestCase):
     def test_markers_acp_response(self):
         self.assertEqual(capture.markers_acp({"id": 1, "result": {}}, {1: "initialize"}), {"response:initialize"})
 
+    def test_acp_permission_allowed(self):
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        allowed = capture.acp_permission_allowed
+        exe = {"kind": "execute", "rawInput": {"command": "touch allowed.txt"}}
+        self.assertEqual(allowed(exe, "touch ", sandbox), (True, ""))
+        self.assertEqual(allowed({"kind": "execute", "rawInput": {"command": "rm x"}}, "touch ", sandbox),
+                         (False, "command not allowed"))
+        self.assertEqual(allowed(exe, None, sandbox), (False, "command not allowed"))
+        edit = {"kind": "edit", "locations": [{"path": "hello.txt"}]}
+        self.assertEqual(allowed(edit, None, sandbox), (True, ""))
+        outside = {"kind": "edit", "locations": [{"path": "../x"}]}
+        self.assertEqual(allowed(outside, None, sandbox), (False, "path outside sandbox"))
+        self.assertEqual(allowed({"kind": "edit"}, None, sandbox), (False, "no path for file operation"))
+        self.assertEqual(allowed({"kind": "fetch"}, None, sandbox), (False, "fetch not allowed"))
+        self.assertEqual(allowed({"kind": "think"}, None, sandbox), (True, ""))
+
     def test_agy_is_tool_step(self):
         nested = {"event": "step_update", "step_update": {"step_type": "tool"}}
         self.assertTrue(capture.agy_is_tool_step(nested))

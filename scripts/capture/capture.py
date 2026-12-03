@@ -412,6 +412,30 @@ def acp_choose_option(options: "list[dict]", policy: str) -> "str | None":
     return None
 
 
+def acp_permission_allowed(tool_call: dict, allow_command_prefix, sandbox: str) -> "tuple[bool, str]":
+    kind = tool_call.get("kind")
+    raw = tool_call.get("rawInput") or {}
+    paths = [loc["path"] for loc in (tool_call.get("locations") or []) if isinstance(loc, dict) and isinstance(loc.get("path"), str)]
+    for key in ("file_path", "path"):
+        if isinstance(raw.get(key), str):
+            paths.append(raw[key])
+    root = os.path.realpath(sandbox) + os.sep
+    for p in paths:
+        if not os.path.realpath(os.path.join(sandbox, p)).startswith(root):
+            return False, "path outside sandbox"
+    if kind == "execute":
+        cmd = raw.get("command")
+        if isinstance(cmd, list):
+            cmd = " ".join(str(part) for part in cmd)
+        if not allow_command_prefix or not isinstance(cmd, str) or not cmd.startswith(allow_command_prefix):
+            return False, "command not allowed"
+    if kind in ("edit", "delete", "move") and not paths:
+        return False, "no path for file operation"
+    if kind == "fetch":
+        return False, "fetch not allowed"
+    return True, ""
+
+
 def _user_msg_claude(text: str) -> dict:
     return {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
 
@@ -530,13 +554,15 @@ def run_agy_stream(proc, q, tee, scn, deadline):
 
 
 class AcpSession:
-    def __init__(self, proc, q, tee, scn, policy, deadline):
+    def __init__(self, proc, q, tee, scn, policy, deadline, sandbox):
         self.proc = proc
         self.q = q
         self.tee = tee
         self.scn = scn
         self.policy = policy
         self.deadline = deadline
+        self.sandbox = sandbox
+        self.tool_calls: "dict[str, dict]" = {}
         self.pending: "dict[int, str]" = {}
         self.next_id = 1
         self.found: "set[str]" = set()
@@ -578,8 +604,18 @@ class AcpSession:
 
     def _answer(self, req: dict) -> None:
         if req["method"] == "session/request_permission":
-            options = (req.get("params") or {}).get("options", [])
-            oid = acp_choose_option(options, self.policy)
+            params = req.get("params") or {}
+            options = params.get("options", [])
+            tool_call_params = params.get("toolCall") or {}
+            tool_call_id = tool_call_params.get("toolCallId")
+            tool_call = {**self.tool_calls.get(tool_call_id, {}), **tool_call_params}
+            policy = self.policy
+            if policy == "allow":
+                ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command_prefix"], self.sandbox)
+                if not ok:
+                    policy = "deny"
+                    self.tee.write("meta", {"acp_guard_denied": reason, "toolCallId": tool_call_id})
+            oid = acp_choose_option(options, policy)
             if oid is None:
                 result = {"outcome": {"outcome": "cancelled"}}
             else:
@@ -589,6 +625,10 @@ class AcpSession:
             self._send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}})
 
     def _notify(self, note: dict) -> None:
+        update = (note.get("params") or {}).get("update") or {}
+        if note["method"] == "session/update" and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            fields = {k: v for k, v in update.items() if k != "sessionUpdate"}
+            self.tool_calls.setdefault(update.get("toolCallId"), {}).update(fields)
         if note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted:
             self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
             self.interrupted = True
@@ -604,7 +644,7 @@ class AcpSession:
 
 
 def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
-    s = AcpSession(proc, q, tee, scn, policy, deadline)
+    s = AcpSession(proc, q, tee, scn, policy, deadline, sandbox)
     early = scn["expect_early"]
     kind, res = s.call("initialize", {
         "protocolVersion": 1,

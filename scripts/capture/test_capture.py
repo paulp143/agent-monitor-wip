@@ -254,6 +254,54 @@ class ProviderTests(unittest.TestCase):
             allow({"questions": questions, "answers": {"Red or blue?": "Red"}}),
         )
 
+    def test_answer_permission_shapes_and_errors(self):
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        raw_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raw_dir, True)
+        tee_path = os.path.join(raw_dir, "answer.ndjson")
+        tee = capture.Tee(tee_path, time.monotonic())
+
+        class _Stdin:
+            def __init__(self):
+                self.written = []
+
+            def write(self, s):
+                self.written.append(s)
+
+            def flush(self):
+                pass
+
+        class _Proc:
+            def __init__(self):
+                self.stdin = _Stdin()
+
+        proc = _Proc()
+        s = capture.AcpSession(proc, None, tee, self.scns["permission_allow"], "allow", time.monotonic() + 60, sandbox)
+
+        def perm(params):
+            return {"jsonrpc": "2.0", "id": 9, "method": "session/request_permission", "params": params}
+
+        s._answer(perm({"options": None, "toolCall": {"toolCallId": "t9", "rawInput": "touch x"}}))
+        s._answer(perm("garbage"))
+        s._answer(perm({"options": [1], "toolCall": {"toolCallId": "t8", "kind": "execute", "rawInput": {"command": "touch allowed.txt"}}}))
+        s._answer(perm({"options": [{"optionId": "a1", "kind": "allow_once"}],
+                        "toolCall": {"toolCallId": "t1", "kind": "execute", "rawInput": {"command": "touch allowed.txt"}}}))
+        s._answer({"jsonrpc": "2.0", "id": 4, "method": "fs/read_text_file", "params": {}})
+        tee.close()
+        replies = [json.loads(line) for line in proc.stdin.written]
+        self.assertEqual(replies[0]["result"], {"outcome": {"outcome": "cancelled"}})
+        self.assertEqual(replies[1]["result"], {"outcome": {"outcome": "cancelled"}})
+        self.assertEqual(replies[2]["result"], {"outcome": {"outcome": "cancelled"}})
+        self.assertEqual(replies[3]["result"], {"outcome": {"outcome": "selected", "optionId": "a1"}})
+        self.assertEqual(replies[4]["error"]["code"], -32601)
+        errors = [r["line"]["acp_answer_error"] for r in _read_records(tee_path)
+                  if r["dir"] == "meta" and "acp_answer_error" in r["line"]]
+        self.assertEqual(errors, ["AttributeError", "AttributeError"])
+
+    def test_acp_choose_option_none_list(self):
+        self.assertIsNone(capture.acp_choose_option(None, "allow"))
+
     def test_acp_permission_choice(self):
         c = capture.acp_choose_option
         self.assertEqual(c([{"optionId": "a", "kind": "allow_once"}], "allow"), "a")

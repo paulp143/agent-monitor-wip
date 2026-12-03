@@ -448,7 +448,9 @@ def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "
     return reply({"behavior": "allow", "updatedInput": inp})
 
 
-def acp_choose_option(options: "list[dict]", policy: str) -> "str | None":
+def acp_choose_option(options: "list[dict] | None", policy: str) -> "str | None":
+    if not isinstance(options, list):
+        return None
     if policy == "allow":
         for o in options:
             if o.get("kind") == "allow_once":
@@ -662,26 +664,37 @@ class AcpSession:
                 return "result", obj.get("result")
 
     def _answer(self, req: dict) -> None:
-        if req["method"] == "session/request_permission":
-            params = req.get("params") or {}
-            options = params.get("options", [])
-            tool_call_params = params.get("toolCall") or {}
-            tool_call_id = tool_call_params.get("toolCallId")
-            tool_call = {**self.tool_calls.get(tool_call_id, {}), **tool_call_params}
-            policy = self.policy
-            if policy == "allow":
-                ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
-                if not ok:
-                    policy = "deny"
-                    self.tee.write("meta", {"acp_guard_denied": reason, "toolCallId": tool_call_id})
-            oid = acp_choose_option(options, policy)
-            if oid is None:
-                result = {"outcome": {"outcome": "cancelled"}}
+        try:
+            if req["method"] == "session/request_permission":
+                params = req.get("params") or {}
+                options = params.get("options")
+                if not isinstance(options, list):
+                    options = []
+                tool_call_params = params.get("toolCall")
+                if not isinstance(tool_call_params, dict):
+                    tool_call_params = {}
+                tool_call_id = tool_call_params.get("toolCallId")
+                tool_call = {**self.tool_calls.get(tool_call_id, {}), **tool_call_params}
+                policy = self.policy
+                if policy == "allow":
+                    ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
+                    if not ok:
+                        policy = "deny"
+                        self.tee.write("meta", {"acp_guard_denied": reason, "toolCallId": tool_call_id})
+                oid = acp_choose_option(options, policy)
+                if oid is None:
+                    result = {"outcome": {"outcome": "cancelled"}}
+                else:
+                    result = {"outcome": {"outcome": "selected", "optionId": oid}}
+                self._send({"jsonrpc": "2.0", "id": req["id"], "result": result})
             else:
-                result = {"outcome": {"outcome": "selected", "optionId": oid}}
-            self._send({"jsonrpc": "2.0", "id": req["id"], "result": result})
-        else:
-            self._send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}})
+                self._send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}})
+        except Exception as e:  # kaputte Anfrage der CLI darf den Harness nicht abbrechen
+            self.tee.write("meta", {"acp_answer_error": type(e).__name__})
+            if isinstance(req.get("method"), str) and req["method"] == "session/request_permission":
+                self._send({"jsonrpc": "2.0", "id": req.get("id"), "result": {"outcome": {"outcome": "cancelled"}}})
+            else:
+                self._send({"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": "Internal error"}})
 
     def _notify(self, note: dict) -> None:
         update = (note.get("params") or {}).get("update") or {}

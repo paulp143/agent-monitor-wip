@@ -45,8 +45,9 @@ python3 -I scripts/capture/capture.py --provider claude --scenario permission_al
 | 5 | Frühes Ende: EOF vor dem Turn-Ende |
 | 6 | Repo wurde während des Laufs verändert (Abbruch von `run_all.sh`) |
 | 7 | Harness-Fehler (Exception im Harness): der Prozess wird trotzdem beendet und abgeräumt |
+| 8 | Anmeldung fehlt (`agy acp` meldet einen Auth-Fehler bei `session/new` oder `session/prompt`). `run_all.sh` bricht sofort ab, ohne Wiederholung, mit Exit 8 |
 
-Bei mehreren Befunden gewinnt der in dieser Reihenfolge erste: 6, 7, 2, 3, 5, 4, 0.
+Bei mehreren Befunden gewinnt der in dieser Reihenfolge erste: 6, 7, 8, 2, 3, 5, 4, 0.
 
 ## Konfiguration
 
@@ -63,7 +64,12 @@ Fehlende Schlüssel werden mit den Standardwerten aus `capture.py` gefüllt.
 - `--extra-arg` funktioniert nur in der Gleichheitsform: `--extra-arg=--flag` bzw. `--extra-arg=WERT`.
 - Claude-Freigaben laufen über `--permission-prompts host --permission-prompt-tool stdio`. Ohne `--permission-prompt-tool stdio` lehnt Claude 2.1.318 die Freigabe direkt ab.
 - Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht.
-- `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor. Zusatz-Argumente, die einen Eintrag aus `FORBIDDEN_ARGS` enthalten (etwa `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`), lehnt der Harness mit Exit 2 ab, auch im `--dry-run`.
+- `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor. Zusatz-Argumente lehnt der Harness mit Exit 2 ab, auch im `--dry-run`, wenn sie eine dieser Listen treffen:
+  - `FORBIDDEN_FLAGS` (exakter Flag-Name vor dem `=`): `--bare`, `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`, `--allowed-tools`, `--permission-mode`, `--permission-prompt-tool`, `--setting-sources`, `--plugin-dir`, `--agents`, `--mode`, `--strict-mcp-config`, `--disable-slash-commands`, `--max-budget-usd`.
+  - `FORBIDDEN_SUBSTRINGS` (irgendwo im Argument): `--dangerously`, `--allow-dangerously-skip-permissions`, `bypassPermissions`.
+  - Begründung: Diese Flags steuern Isolation, Freigaben und Kosten. Sie gehören nur in `scenarios.json` und in die Basis-argv von `build_argv`, nie in `--extra-arg`. Die Prüfung gilt nur für `--extra-arg`, nicht für `scenarios.json`. Die Liste ist bewusst eng: im Zweifel lehnt der Harness ab.
+- `--ta x` wird abgelehnt (argparse, Exit 2), weil `allow_abbrev` ausgeschaltet ist. Lange Optionen müssen vollständig angegeben werden.
+- Hinweis zu den Proben aus Task 5: `--extra-arg=--setting-sources` und `--extra-arg=--permission-mode=...` sind seit Task 5d nicht mehr möglich (Exit 2). `--extra-arg=--safe-mode` und `--extra-arg=--model` bleiben erlaubt.
 - Die Rohdaten von `agy-acp` liegen als `.jsonl`, alle anderen Provider als `.ndjson`.
 - `run_all.sh` lehnt `--tag` und `--raw-dir` ab (Exit 2). Einzelläufe mit `capture.py` sind dafür gedacht.
 - `agy-stream` hat keine Freigabeprüfung im Harness (Befund L2 in `tasks/s0-findings.md`, Abschnitt „Harness-Grenzen“). Die Freigabe-Regeln `allow_command` und `acp_allow_kinds` gelten nur für `claude` und `agy-acp`.

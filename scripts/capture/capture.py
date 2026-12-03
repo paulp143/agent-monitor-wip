@@ -344,6 +344,12 @@ def markers_agy_stream(obj: dict) -> "set[str]":
     return set()
 
 
+def agy_is_tool_step(obj: dict) -> bool:
+    if obj.get("event") != "step_update":
+        return False
+    return (obj.get("step_update") or {}).get("step_type") == "tool"
+
+
 def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
     if not isinstance(obj, dict):
         return set()
@@ -508,7 +514,7 @@ def run_agy_stream(proc, q, tee, scn, deadline):
         found |= marks
         if obj.get("event") == "init":
             info["session_id"] = obj.get("conversation_id")
-        if obj.get("event") == "step_update" and obj.get("step_type") == "tool" and scn["kill_after_first_tool_s"] and not info["killed"]:
+        if agy_is_tool_step(obj) and scn["kill_after_first_tool_s"] and not info["killed"]:
             time.sleep(scn["kill_after_first_tool_s"])
             _kill_group(proc)
             info["killed"] = True

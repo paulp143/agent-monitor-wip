@@ -212,6 +212,14 @@ class ProviderTests(unittest.TestCase):
     def test_markers_acp_response(self):
         self.assertEqual(capture.markers_acp({"id": 1, "result": {}}, {1: "initialize"}), {"response:initialize"})
 
+    def test_agy_is_tool_step(self):
+        nested = {"event": "step_update", "step_update": {"step_type": "tool"}}
+        self.assertTrue(capture.agy_is_tool_step(nested))
+        top_level = {"event": "step_update", "step_type": "tool"}
+        self.assertFalse(capture.agy_is_tool_step(top_level))
+        other_event = {"event": "result", "step_update": {"step_type": "tool"}}
+        self.assertFalse(capture.agy_is_tool_step(other_event))
+
     def test_scenarios_json_complete(self):
         fields = ["providers", "prompts", "seed", "claude_args", "agy_args", "policy", "allow_tools",
                   "allow_command_prefix", "answer_label", "kill_after_first_tool_s", "raw_input_lines",

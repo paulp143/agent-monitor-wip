@@ -342,6 +342,32 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             capture.guard_cwd(capture.REPO_ROOT)
 
+    def test_default_roots_under_tempdir(self):
+        base = os.path.join(tempfile.gettempdir(), "agent-monitor-whip")
+        self.assertEqual(capture.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", {}), os.path.join(base, "s0-sandbox"))
+        self.assertEqual(capture.configured_root("S0_RAW_ROOT", "s0-raw", {}), os.path.join(base, "s0-raw"))
+
+    def test_empty_env_value_uses_default(self):
+        self.assertEqual(capture.configured_root("S0_RAW_ROOT", "s0-raw", {"S0_RAW_ROOT": ""}),
+                         os.path.join(tempfile.gettempdir(), "agent-monitor-whip", "s0-raw"))
+
+    def test_env_value_is_absolute_without_trailing_slash(self):
+        self.assertEqual(capture.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", {"S0_SANDBOX_ROOT": "/opt/amw/sb/"}),
+                         "/opt/amw/sb")
+
+    def test_env_override_reaches_module_constants_and_guard(self):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        env = dict(os.environ, S0_SANDBOX_ROOT=os.path.join(base, "sb"), S0_RAW_ROOT=os.path.join(base, "raw"))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import capture; "
+                "print(capture.SANDBOX_ROOT); print(capture.RAW_ROOT); "
+                "capture.guard_cwd(capture.SANDBOX_ROOT + '/x'); print('guard-ok')")
+        res = subprocess.run([sys.executable, "-I", "-c", code, capture.HERE],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines(), [os.path.join(base, "sb"), os.path.join(base, "raw"), "guard-ok"])
+        self.assertFalse(os.path.exists(os.path.join(base, "sb")))
+
     def test_guard_rejects_sandbox_root_itself(self):
         with self.assertRaises(SystemExit):
             capture.guard_cwd(capture.SANDBOX_ROOT)

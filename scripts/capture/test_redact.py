@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -26,7 +28,7 @@ class RedactTests(unittest.TestCase):
     def test_paths_emails_tokens_replaced(self):
         r = Redactor("/Users/x", [])
         src = (
-            "/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-sandbox/permission_allow/a.txt "
+            redact.SANDBOX_ROOT + "/permission_allow/a.txt "
             "/Users/x/foo /var/folders/ab/T/x a@b.de sk-ant-abc"
         )
         out = r.redact_str(src)
@@ -147,12 +149,58 @@ class RedactTests(unittest.TestCase):
 
     def test_dashed_and_percent_paths(self):
         out = Redactor("/Users/x", []).redact_str(
-            "-Users-paul-projects-x and -private-tmp-claude-NNN-s-abc and %2FUsers%2Fpaul%2Fdoc")
-        self.assertNotIn("paul", out)
+            "-Users-exampleuser42-projects-x and -private-tmp-claude-999-s-abc and %2FUsers%2Fexampleuser42%2Fdoc")
+        self.assertNotIn("exampleuser42", out)
         self.assertIn("<HOME-DASHED>", out)
         self.assertIn("<TMP>", out)
         self.assertNotIn("%2FUsers%2F", out)
         self.assertEqual(redact.find_leaks(out, []), [])
+
+    def test_dashed_var_folders_path(self):
+        out = Redactor("/Users/x", []).redact_str(
+            "<HOME>/.claude/projects/-private-var-folders-ab-cd12-T-agent-monitor-whip-s0-sandbox-x/1.jsonl "
+            "-var-folders-ab-cd12-T-y")
+        self.assertNotIn("cd12", out)
+        self.assertEqual(out.count("<TMP>"), 2)
+        self.assertEqual(redact.find_leaks(out, []), [])
+
+    def test_roots_match_capture(self):
+        import capture
+        self.assertEqual(redact.SANDBOX_ROOT, capture.SANDBOX_ROOT)
+        self.assertEqual(redact.RAW_ROOT, capture.RAW_ROOT)
+        for env in ({}, {"S0_SANDBOX_ROOT": "/opt/amw/sb/"}, {"S0_SANDBOX_ROOT": ""}):
+            self.assertEqual(redact.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", env),
+                             capture.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", env))
+
+    def test_path_variants_add_and_strip_private(self):
+        self.assertIn("/private/var/folders/ab/T/amw/s0-sandbox", redact.path_variants("/var/folders/ab/T/amw/s0-sandbox"))
+        self.assertIn("/var/folders/ab/T/amw/s0-sandbox", redact.path_variants("/private/var/folders/ab/T/amw/s0-sandbox"))
+        self.assertIn("/tmp/amw-sb", redact.path_variants("/private/tmp/amw-sb"))
+        self.assertEqual(redact.path_variants("/opt/amw-sb"), ["/opt/amw-sb"])
+
+    def test_configured_sandbox_all_spellings_redacted(self):
+        r = Redactor("/Users/x", [])
+        for variant in redact.path_variants(redact.SANDBOX_ROOT):
+            self.assertEqual(r.redact_str(variant + "/permission_allow/a.txt"), "<SANDBOX>/a.txt", variant)
+            self.assertEqual(r.redact_str('"' + variant + '"'), '"<SANDBOX>"', variant)
+
+    def test_sandbox_re_custom_root_ends_at_path_boundary(self):
+        rx = redact.sandbox_re("/opt/amw-sb")
+        self.assertEqual(rx.sub("<SANDBOX>", "/opt/amw-sb/name/f /opt/amw-sb /opt/amw-sbx"),
+                         "<SANDBOX>/f <SANDBOX> /opt/amw-sbx")
+
+    def test_env_override_changes_sandbox_and_leaks(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import redact; "
+                "r = redact.Redactor('/Users/x', []); "
+                "print(r.redact_str('/opt/amw-test-sb/n/a')); "
+                "print(len(redact.find_leaks('/opt/amw-test-sb/n', [])))")
+        env = dict(os.environ, S0_SANDBOX_ROOT="/opt/amw-test-sb")
+        res = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(os.path.abspath(redact.__file__))],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = res.stdout.splitlines()
+        self.assertEqual(lines[0], "<SANDBOX>/a")
+        self.assertGreaterEqual(int(lines[1]), 1)
 
     def test_new_token_patterns(self):
         r = Redactor("/Users/x", [])

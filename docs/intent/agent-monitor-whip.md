@@ -17,7 +17,7 @@ Der User verliert den Überblick über parallele Agents und übersieht, wann ein
 - Chats bleiben nach dem Schließen der App erhalten und lassen sich fortsetzen.
 
 ## Constraint
-- Null Setup pro Tool: Der Monitor startet und hostet die Agents selbst (eigene Pseudo-Terminals), keine Hooks oder Konfiguration pro Tool.
+- Null Setup pro Tool: Der Monitor startet und hostet die Agents selbst (als Kindprozesse im strukturierten Modus, siehe [D1](../spec/v1-decisions.md)), keine Hooks oder Konfiguration pro Tool.
 - Gefährliche Aktionen fragen immer nach. Es gibt eine feste Sperrliste, die auch durch Auto-Regeln nicht umgangen wird. Sie ist voreingestellt und nur erweiterbar, nicht verkleinerbar.
 
 ## Version 1 Umfang

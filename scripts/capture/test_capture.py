@@ -151,6 +151,23 @@ class ProviderTests(unittest.TestCase):
         argv = json.loads(buf.getvalue())["argv"]
         self.assertEqual(argv[-2:], ["--setting-sources", ""])
 
+    def test_set_env_rejects_unknown_key(self):
+        for bad in ("PATH=/x", "CLAUDE_CODE_ENABLE_tasks=1", "CLAUDE_CODE_ENABLE_TASKS"):
+            rc = capture.main(
+                ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", self.raw, "--set-env", bad]
+            )
+            self.assertEqual(rc, capture.EXIT_GUARD, bad)
+
+    def test_set_env_shown_in_dry_run(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = capture.main(
+                ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", self.raw,
+                 "--set-env", "CLAUDE_CODE_ENABLE_TASKS=1"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue())["set_env"], {"CLAUDE_CODE_ENABLE_TASKS": "1"})
+
     def test_dry_run_first_lines_initialize(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

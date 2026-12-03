@@ -28,6 +28,7 @@ EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_M
 IDLE_TIMEOUT_S = 45
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
 SEED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SET_ENV_KEY_RE = re.compile(r"^CLAUDE_CODE_ENABLE_[A-Z_]+$")
 ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
 DEFAULT_CONFIG = {
     "budget_cap_usd": 4.0,
@@ -241,7 +242,18 @@ def _parse_args(argv):
     p.add_argument("--real-config", action="store_true")
     p.add_argument("--budget-cap", type=float)
     p.add_argument("--extra-arg", action="append", default=[], dest="extra_args")
+    p.add_argument("--set-env", action="append", default=[], dest="set_env")
     return p.parse_args(argv)
+
+
+def parse_set_env(pairs: "list[str]") -> "dict[str, str] | None":
+    out: "dict[str, str]" = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not SET_ENV_KEY_RE.fullmatch(key):
+            return None
+        out[key] = value
+    return out
 
 
 def run_selftest(args) -> int:
@@ -737,6 +749,9 @@ def main(argv: "list[str] | None" = None) -> int:
     args = _parse_args(argv if argv is not None else sys.argv[1:])
     if args.tag is not None and not NAME_RE.fullmatch(args.tag):
         return EXIT_GUARD
+    set_env = parse_set_env(args.set_env)
+    if set_env is None:
+        return EXIT_GUARD
     if args.provider == "selftest":
         return run_selftest(args)
     scn = load_scenarios().get(args.scenario)
@@ -755,7 +770,7 @@ def main(argv: "list[str] | None" = None) -> int:
     argv_out = build_argv(provider, scn, args.model, cfg, args.extra_args, resume_id, real_config=args.real_config)
     first_lines = [_init_line()] if (provider == "claude" and args.claude_initialize) else []
     if args.dry_run:
-        print(json.dumps({"argv": argv_out, "first_lines": first_lines}))
+        print(json.dumps({"argv": argv_out, "first_lines": first_lines, "set_env": set_env}))
         return EXIT_OK
 
     flags: "set[int]" = set()
@@ -765,13 +780,14 @@ def main(argv: "list[str] | None" = None) -> int:
     version = _version(argv_out[0])
     t0 = time.monotonic()
     tee = Tee(os.path.join(args.raw_dir, provider, f"{stamm}.ndjson"), t0)
-    env = build_env()
+    env = {**build_env(), **set_env}
     scn_hash = hashlib.sha256(json.dumps(scn, sort_keys=True).encode("utf-8")).hexdigest()
     tee.write("meta", {
         "argv": argv_out,
         "cwd": "<SANDBOX>/" + sandbox_name,
         "policy": policy,
         "env_keys": sorted(env),
+        "set_env": set_env,
         "versions": {provider: version},
         "scenario_hash": scn_hash,
     })

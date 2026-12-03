@@ -204,7 +204,7 @@ def build_argv(provider: str, scn: dict, model, cfg: dict, extra_args: "list[str
         base = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         if not real_config:
             base += isolation
-        base += ["--max-budget-usd", str(cfg["max_budget_usd_per_run"]), "--permission-prompts", "host"]
+        base += ["--max-budget-usd", str(cfg["max_budget_usd_per_run"]), "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]
         claude_args = list(scn.get("claude_args", []))
         model_args = [] if "--model" in claude_args else ["--model", model or "haiku"]
         resume = ["--resume", resume_id] if resume_id else []

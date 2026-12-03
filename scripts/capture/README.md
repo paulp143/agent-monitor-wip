@@ -60,5 +60,6 @@ Fehlende Schlüssel werden mit den Standardwerten aus `capture.py` gefüllt.
 ## Hinweise
 
 - `--extra-arg` funktioniert nur in der Gleichheitsform: `--extra-arg=--flag` bzw. `--extra-arg=WERT`.
+- Claude-Freigaben laufen über `--permission-prompts host --permission-prompt-tool stdio`. Ohne `--permission-prompt-tool stdio` lehnt Claude 2.1.318 die Freigabe direkt ab.
 - Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht.
 - `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor.

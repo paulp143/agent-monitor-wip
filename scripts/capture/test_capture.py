@@ -118,6 +118,8 @@ class ProviderTests(unittest.TestCase):
             self.assertIn(piece, argv)
         i = argv.index("--max-budget-usd")
         self.assertEqual(argv[i + 1], "0.25")
+        i = argv.index("--permission-prompt-tool")
+        self.assertEqual(argv[i + 1], "stdio")
 
     def test_build_argv_never_dangerous(self):
         forbidden = ("--dangerously-skip-permissions", "--bare", "bypassPermissions")

@@ -7,7 +7,8 @@ Aufruf: python3 -I fake_cli.py MODUS [ARG]
   acp_hang (antwortet auf session/prompt nicht), acp_noload (initialize ohne loadSession),
   acp_bad_notify (kaputte session/update-Notifications), acp_string_id (Antworten mit String-IDs)
   (ARG bei acp_permission und acp_kill ist der Befehl, Standard "touch allowed.txt")
-- agy stream: agy_stream_happy, agy_stream_kill (Nicht-JSON-Eingabe: ERROR-Result, Exit 1)
+- agy stream: agy_stream_happy, agy_stream_kill (Nicht-JSON-Eingabe: ERROR-Result, Exit 1),
+  agy_stream_error (init, danach ERROR-Result)
 
 Auf EOF von stdin wird mit Exit 0 beendet.
 """
@@ -162,6 +163,9 @@ def agy_stream_main(mode):
         if first:
             emit({"event": "init", "conversation_id": "c-1", "init": {"cwd": "."}})
             first = False
+        if mode == "agy_stream_error":
+            emit({"event": "result", "result": {"status": "ERROR", "error": {"message": "model failed"}}})
+            return 0
         emit({"event": "step_update", "step_update": {"step_index": 0, "state": "DONE",
                                                       "step_type": "agent_response", "text_delta": "hi"}})
         emit({"event": "step_update", "step_update": {"step_index": 1, "state": "ACTIVE",

@@ -37,6 +37,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -83,6 +84,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -132,6 +134,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -182,6 +185,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -229,6 +233,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -276,6 +281,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -321,6 +327,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -365,6 +372,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -407,6 +415,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -450,6 +459,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": true,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -494,6 +504,7 @@
       ]
     },
     "expect_early": true,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -522,6 +533,7 @@
       "agy-acp": []
     },
     "expect_early": false,
+    "expect_error_result": true,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -563,6 +575,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": null
   },
@@ -603,6 +616,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": "resume_1",
     "interrupt_after_first": null
   },
@@ -644,6 +658,7 @@
       ]
     },
     "expect_early": false,
+    "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": "stream_event"
   }

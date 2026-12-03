@@ -226,6 +226,15 @@ class FakeCliTests(unittest.TestCase):
             self.assertEqual(term["exit_code"], 1)
             first_in = next(r for r in recs if r["dir"] == "in")
             self.assertEqual(first_in["line"], "not json")
+        with self.subTest("ERROR-Result ohne erwartetes Fehlerszenario"):
+            flags, info, recs, _, _ = run_fake("agy-stream", "agy_stream_error", "text")
+            self.assertEqual(info["exit"], 5)
+            self.assertIn(capture.EXIT_EARLY, flags)
+            self.assertTrue(any(r["dir"] == "meta" and r["line"] == {"agy_result_status": "ERROR"} for r in recs))
+        with self.subTest("ERROR-Result bei erwartetem Fehlerszenario bleibt 0"):
+            flags, info, _, _, _ = run_fake("agy-stream", "agy_stream_error", "error_model")
+            self.assertEqual(flags, set())
+            self.assertEqual(info["exit"], 0)
 
 
 class CoreTests(unittest.TestCase):
@@ -845,7 +854,7 @@ class ProviderTests(unittest.TestCase):
     def test_scenarios_json_complete(self):
         fields = ["providers", "prompts", "seed", "claude_args", "agy_args", "policy", "allow_tools",
                   "allow_command", "acp_allow_kinds", "answer_label", "kill_after_first_tool_s", "raw_input_lines",
-                  "expect", "expect_early", "resume_of", "interrupt_after_first"]
+                  "expect", "expect_early", "expect_error_result", "resume_of", "interrupt_after_first"]
         for name, scn in self.scns.items():
             for f in fields:
                 self.assertIn(f, scn, f"{name} fehlt {f}")
@@ -858,6 +867,9 @@ class ProviderTests(unittest.TestCase):
                             "permission_allow": ["execute"], "error_kill": ["execute"],
                             "todo": ["think"], "ask_user": ["think"]}.items():
             self.assertEqual(self.scns[name]["acp_allow_kinds"], kinds)
+        for name, scn in self.scns.items():
+            self.assertIsInstance(scn["expect_error_result"], bool, name)
+        self.assertEqual({n for n, s in self.scns.items() if s["expect_error_result"]}, {"error_model", "error_bad_input"})
         for name, scn in self.scns.items():
             if name not in ("tool_result", "file_edit", "permission_allow", "error_kill", "todo", "ask_user"):
                 self.assertEqual(scn["acp_allow_kinds"], [], name)

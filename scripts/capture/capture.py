@@ -697,6 +697,10 @@ def run_agy_stream(proc, q, tee, scn, deadline):
         found |= marks
         if obj.get("event") == "init":
             info["session_id"] = obj.get("conversation_id")
+        if obj.get("event") == "result" and (obj.get("result") or {}).get("status") != "SUCCESS" and not scn["expect_error_result"]:
+            flags.add(EXIT_EARLY)
+            tee.write("meta", {"agy_result_status": (obj.get("result") or {}).get("status")})
+            break
         if agy_is_tool_step(obj) and scn["kill_after_first_tool_s"] and not info["killed"]:
             time.sleep(scn["kill_after_first_tool_s"])
             _kill_group(proc)

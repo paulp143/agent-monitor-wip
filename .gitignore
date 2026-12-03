@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+
+# Xcode und Build-Ausgaben
+.build/
+xcuserdata/
+*.xcuserstate
+.DS_Store

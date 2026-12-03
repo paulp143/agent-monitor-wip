@@ -275,11 +275,11 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.scns["resume_2"]["resume_of"], "resume_1")
 
     def test_resume_reuses_sandbox(self):
-        path = capture.prepare_sandbox("resume_1", {})
+        path = capture.prepare_sandbox("selftest_resume", {})
         keep = os.path.join(path, "keep.txt")
         with open(keep, "w", encoding="utf-8") as f:
             f.write("x")
-        capture.prepare_sandbox("resume_1", {}, reuse=True)
+        capture.prepare_sandbox("selftest_resume", {}, reuse=True)
         self.assertTrue(os.path.exists(keep))
 
     def test_load_config_defaults(self):

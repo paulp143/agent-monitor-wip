@@ -1,8 +1,8 @@
-"""Bereinigung der Roh-Mitschnitte (fail-closed).
+"""Redaction of the raw recordings (fail-closed).
 
-Schreibt nur dann nach --out, wenn die Prüfung auf Restspuren keinen Treffer hat.
-Bei einem Treffer bleibt --out unberührt und das Programm endet mit 1.
-Die Deny-Datei ist Pflicht (Ausnahme: --no-deny-file).
+Writes to --out only if the check for leftover traces finds nothing.
+On a hit, --out stays untouched and the program exits with 1.
+The deny file is mandatory (exception: --no-deny-file).
 """
 import argparse
 import getpass
@@ -21,14 +21,14 @@ SECRET_KEY_RE = re.compile(
     r"(?i)^(authorization|cookies?|password|secret|client_secret|credentials?|private_key|session_?key"
     r"|api[_-]?key|x-api-key|x-goog-api-key|token|(access|refresh|id|auth|bearer|session|oauth)_?token)$"
 )
-# Werte unter diesen Schlüsseln werden strukturerhalten durch "<DROPPED>" ersetzt (Metadaten der CLI).
+# Values under these keys are replaced by "<DROPPED>", keeping the structure (CLI metadata).
 DROP_KEYS = {"account", "memory_paths", "messaging_socket_path", "pid", "plugins", "skills", "slash_commands",
              "agents", "credential_expires_at", "signature", "apiKeySource", "orgId", "organization",
              "organization_id"}
-# Werte unter diesen Schlüsseln werden typerhaltend neutralisiert (Rate-Limit- und Zeitstempel-Werte, keine Geheimnisse).
+# Values under these keys are neutralized, keeping the type (rate-limit and timestamp values, no secrets).
 NEUTRALIZE_KEYS = {"utilization", "resetsAt", "resets_at", "overageStatus", "overageResetsAt", "overageDisabledReason",
                    "rateLimitType", "fast_mode_disabled_reason", "timestamp"}
-# Unterhalb von rate_limit_info (beliebige Tiefe) werden diese Schlüssel typerhaltend neutralisiert.
+# Below rate_limit_info (any depth) these keys are neutralized, keeping the type.
 RATE_LIMIT_KEY = "rate_limit_info"
 RATE_LIMIT_NEUTRALIZE_KEYS = {"status", "isUsingOverage"}
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -123,7 +123,7 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def _literal_re(lit: str) -> "re.Pattern":
-    """Ab 5 Zeichen als Teilstring, kürzere Literale nur als ganzes Wort (ohne Buchstaben/Ziffern am Rand)."""
+    """From 5 characters on as a substring, shorter literals only as a whole word (no letters/digits at the edges)."""
     if len(lit) >= 5:
         return re.compile("(?i)" + re.escape(lit))
     return re.compile(r"(?i)(?<![A-Za-z0-9])" + re.escape(lit) + r"(?![A-Za-z0-9])")
@@ -137,7 +137,7 @@ class Redactor:
         self.uuid_map = uuid_map if uuid_map is not None else {}
 
     def _pseudo(self, key: str, prefix: str) -> str:
-        """Stabile Platzhalter je Schlüssel. Der Zähler läuft pro Präfix."""
+        """Stable placeholder per key. The counter runs per prefix."""
         if key not in self.uuid_map:
             n = sum(1 for v in self.uuid_map.values() if v.startswith(f"<{prefix}-")) + 1
             self.uuid_map[key] = f"<{prefix}-{n}>"
@@ -173,7 +173,7 @@ class Redactor:
         return f"{key}#{i}"
 
     def _drop_shape(self, o):
-        """Struktur bleibt: dict behält Schlüssel, list behält ein Beispielelement, Skalare werden ersetzt."""
+        """Structure is kept: dict keeps its keys, list keeps one sample element, scalars are replaced."""
         if isinstance(o, dict):
             out: dict = {}
             for k, v in o.items():
@@ -184,7 +184,7 @@ class Redactor:
         return "<DROPPED>"
 
     def _neutral_shape(self, o):
-        """Struktur bleibt, Werte werden nach Typ ersetzt: str -> "<NEUTRAL>", Zahl -> 0, bool -> False, None bleibt."""
+        """Structure is kept, values are replaced by type: str -> "<NEUTRAL>", number -> 0, bool -> False, None stays."""
         if isinstance(o, dict):
             out: dict = {}
             for k, v in o.items():
@@ -201,7 +201,7 @@ class Redactor:
         return "<NEUTRAL>"
 
     def redact_obj(self, o, in_rate: bool = False):
-        """in_rate: wir stehen unterhalb eines rate_limit_info-Schlüssels (beliebige Tiefe)."""
+        """in_rate: we are below a rate_limit_info key (any depth)."""
         if isinstance(o, dict):
             out = {}
             for k, v in o.items():
@@ -277,7 +277,7 @@ def _describe(pattern: str, text: str, m: "re.Match") -> str:
 
 
 def _open_private(path: str):
-    """Schreibt nur für den Eigentümer lesbar (0600), auch bei einer vorhandenen Datei mit anderem Modus."""
+    """Writes readable by the owner only (0600), also for an existing file with a different mode."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)
     return os.fdopen(fd, "w", encoding="utf-8")

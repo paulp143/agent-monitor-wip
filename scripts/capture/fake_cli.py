@@ -1,17 +1,17 @@
-"""Fake-CLI für den Selbsttest und die Harness-Tests. Startet keine echte CLI.
+"""Fake CLI for the self-test and the harness tests. Never starts a real CLI.
 
-Aufruf: python3 -I fake_cli.py MODUS [ARG]
+Usage: python3 -I fake_cli.py MODE [ARG]
 
-- Selbsttest: echo, hang, crash
+- self-test: echo, hang, crash
 - agy acp: acp_happy, acp_permission, acp_prompt_error, acp_crash, acp_malformed, acp_auth, acp_kill,
-  acp_hang (antwortet auf session/prompt nicht), acp_noload (initialize ohne loadSession),
-  acp_bad_notify (kaputte session/update-Notifications), acp_string_id (Antworten mit String-IDs),
-  acp_auth_init (initialize mit Anmeldefehler), acp_auth_load (session/load mit Anmeldefehler)
-  (ARG bei acp_permission und acp_kill ist der Befehl, Standard "touch allowed.txt")
-- agy stream: agy_stream_happy, agy_stream_kill (Nicht-JSON-Eingabe: ERROR-Result, Exit 1),
-  agy_stream_error (init, danach ERROR-Result)
+  acp_hang (never answers session/prompt), acp_noload (initialize without loadSession),
+  acp_bad_notify (malformed session/update notifications), acp_string_id (responses with string IDs),
+  acp_auth_init (initialize with auth error), acp_auth_load (session/load with auth error)
+  (ARG for acp_permission and acp_kill is the command, default "touch allowed.txt")
+- agy stream: agy_stream_happy, agy_stream_kill (non-JSON input: ERROR result, exit 1),
+  agy_stream_error (init, then ERROR result)
 
-Auf EOF von stdin wird mit Exit 0 beendet.
+Exits with 0 on EOF from stdin.
 """
 import json
 import os
@@ -29,7 +29,7 @@ def read_line():
 
 
 def read_req():
-    """Nächste JSON-Zeile von stdin, None bei EOF. Nicht-JSON-Zeilen werden übersprungen."""
+    """Next JSON line from stdin, None on EOF. Non-JSON lines are skipped."""
     while True:
         line = read_line()
         if not line:
@@ -40,7 +40,7 @@ def read_req():
             continue
 
 
-STRING_IDS = False  # acp_string_id: jede Antwort trägt die ID als String
+STRING_IDS = False  # acp_string_id: every response carries the ID as a string
 
 
 def reply(req_id, result=None, error=None):
@@ -70,7 +70,7 @@ def permission_request():
 
 
 def wait_permission_answer():
-    """Liest stdin, bis die Antwort auf perm-1 kommt. Gibt sie zurück, None bei EOF."""
+    """Reads stdin until the response to perm-1 arrives. Returns it, None on EOF."""
     while True:
         req = read_req()
         if req is None:
@@ -81,7 +81,7 @@ def wait_permission_answer():
 
 def acp_prompt(mode, cmd, rid):
     if mode == "acp_bad_notify":
-        # Kaputte Notifications: params ist eine Liste, update ist ein String.
+        # Malformed notifications: params is a list, update is a string.
         emit({"jsonrpc": "2.0", "method": "session/update", "params": [1]})
         emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": "x"}})
         reply(rid, {"stopReason": "end_turn"})
@@ -131,7 +131,7 @@ def acp_main(mode, extra):
         method = req.get("method")
         rid = req.get("id")
         if method is None or rid is None:
-            continue  # Antworten und Notifications (z. B. session/cancel) bleiben unbeantwortet
+            continue  # responses and notifications (e.g. session/cancel) get no answer
         if method == "initialize":
             if mode == "acp_auth_init":
                 reply(rid, error={"code": -32000, "message": "Authentication required"})
@@ -166,7 +166,7 @@ def agy_stream_main(mode):
             json.loads(line)
         except ValueError:
             emit({"event": "result", "result": {"status": "ERROR", "error": {"message": "invalid input"}}})
-            return 1  # agy-Doku: bad input -> ERROR result, Exit 1
+            return 1  # agy docs: bad input -> ERROR result, exit 1
         if first:
             emit({"event": "init", "conversation_id": "c-1", "init": {"cwd": "."}})
             first = False

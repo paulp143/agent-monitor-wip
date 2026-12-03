@@ -269,9 +269,9 @@ class RedactTests(unittest.TestCase):
     def test_deny_file_parsing(self):
         path = os.path.join(self.tmp, "deny.txt")
         with open(path, "w", encoding="utf-8") as f:
-            f.write("# Kommentar\n\n  secretword  \nanother\n")
+            f.write("# comment\n\n  secretword  \nanother\n")
         self.assertEqual(redact.load_deny_file(path), ["secretword", "another"])
-        self.assertEqual(redact.load_deny_file(os.path.join(self.tmp, "fehlt.txt")), [])
+        self.assertEqual(redact.load_deny_file(os.path.join(self.tmp, "missing.txt")), [])
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ TERM_GRACE_S = 5
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
 SEED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SET_ENV_KEY_RE = re.compile(r"^CLAUDE_CODE_ENABLE_[A-Z_]+$")
+RESUME_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+FORBIDDEN_ARGS = ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--bare",
+                  "bypassPermissions", "--add-dir", "--settings", "--mcp-config", "--allowedTools", "--allowed-tools")
 ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL")
 DEFAULT_CONFIG = {
     "budget_cap_usd": 4.0,
@@ -87,8 +90,12 @@ def prepare_sandbox(sandbox_name: str, seed: "dict[str, str]", reuse: bool = Fal
     if not NAME_RE.fullmatch(sandbox_name):
         raise SystemExit(EXIT_GUARD)
     path = os.path.join(SANDBOX_ROOT, sandbox_name)
+    if os.path.islink(path):
+        raise SystemExit(EXIT_GUARD)
     guard_cwd(path)
     if reuse:
+        if os.path.exists(os.path.join(path, ".claude")):
+            raise SystemExit(EXIT_GUARD)
         os.makedirs(path, exist_ok=True)
         return path
     shutil.rmtree(path, ignore_errors=True)
@@ -233,7 +240,11 @@ def _stamm(scenario: str, tag) -> str:
 
 
 def effective_timeout(args_timeout, cfg: dict) -> int:
-    return args_timeout or cfg["default_timeout_s"]
+    return args_timeout if args_timeout is not None else cfg["default_timeout_s"]
+
+
+def record_ext(provider: str) -> str:
+    return ".jsonl" if provider == "agy-acp" else ".ndjson"
 
 
 def _parse_args(argv):
@@ -587,6 +598,11 @@ def run_agy_stream(proc, q, tee, scn, deadline):
         send(proc, line, tee)
     if prompts:
         send(proc, {"event": "user", "message": {"content": prompts[0]}}, tee)
+    else:
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
     while True:
         ev = next_event(q, deadline, IDLE_TIMEOUT_S)
         if ev is None:
@@ -832,6 +848,8 @@ def main(argv: "list[str] | None" = None) -> int:
     set_env = parse_set_env(args.set_env)
     if set_env is None:
         return EXIT_GUARD
+    if any(bad in extra for extra in args.extra_args for bad in FORBIDDEN_ARGS):
+        return EXIT_GUARD
     if args.provider == "selftest":
         return run_selftest(args)
     scn = load_scenarios().get(args.scenario)
@@ -847,6 +865,8 @@ def main(argv: "list[str] | None" = None) -> int:
         if not resume_id:
             print(f"resume: {os.path.join(args.raw_dir, provider, 'last_session_id.txt')} fehlt", file=sys.stderr)
             return EXIT_GUARD
+        if not RESUME_ID_RE.fullmatch(resume_id):
+            return EXIT_GUARD
     argv_out = build_argv(provider, scn, args.model, cfg, args.extra_args, resume_id, real_config=args.real_config)
     first_lines = [_init_line()] if (provider == "claude" and args.claude_initialize) else []
     if args.dry_run:
@@ -859,7 +879,7 @@ def main(argv: "list[str] | None" = None) -> int:
     snap_before = _snap()
     version = _version(argv_out[0])
     t0 = time.monotonic()
-    tee = Tee(os.path.join(args.raw_dir, provider, f"{stamm}.ndjson"), t0)
+    tee = Tee(os.path.join(args.raw_dir, provider, f"{stamm}{record_ext(provider)}"), t0)
     env = {**build_env(), **set_env}
     scn_hash = hashlib.sha256(json.dumps(scn, sort_keys=True).encode("utf-8")).hexdigest()
     tee.write("meta", {
@@ -911,9 +931,13 @@ def main(argv: "list[str] | None" = None) -> int:
         "script_exit": pick_exit(flags),
     })
     tee.close()
-    if args.scenario == "resume_1" and info["session_id"]:
-        with open(os.path.join(args.raw_dir, provider, "last_session_id.txt"), "w", encoding="utf-8") as f:
-            f.write(str(info["session_id"]))
+    if args.scenario == "resume_1":
+        session_path = os.path.join(args.raw_dir, provider, "last_session_id.txt")
+        if pick_exit(flags) == EXIT_OK and info["session_id"]:
+            with open(session_path, "w", encoding="utf-8") as f:
+                f.write(str(info["session_id"]))
+        elif os.path.exists(session_path):
+            os.remove(session_path)
     return pick_exit(flags)
 
 

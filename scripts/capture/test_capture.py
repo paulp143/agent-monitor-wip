@@ -6,6 +6,7 @@ import os
 import queue
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -524,6 +525,109 @@ class ProviderTests(unittest.TestCase):
         cfg = {"default_timeout_s": 77}
         self.assertEqual(capture.effective_timeout(None, cfg), 77)
         self.assertEqual(capture.effective_timeout(5, cfg), 5)
+        self.assertEqual(capture.effective_timeout(0, cfg), 0)
+
+    def test_forbidden_extra_args_rejected(self):
+        for bad in ("--extra-arg=--bare", "--extra-arg=--permission-mode=bypassPermissions",
+                    "--extra-arg=--dangerously-skip-permissions", "--extra-arg=--add-dir"):
+            with self.subTest(bad):
+                rc = capture.main(["--provider", "claude", "--scenario", "text", "--dry-run",
+                                   "--raw-dir", self.raw, bad])
+                self.assertEqual(rc, capture.EXIT_GUARD)
+
+    def test_resume_id_must_be_plain(self):
+        os.makedirs(os.path.join(self.raw, "claude"))
+        path = os.path.join(self.raw, "claude", "last_session_id.txt")
+        argv = ["--provider", "claude", "--scenario", "resume_2", "--dry-run", "--raw-dir", self.raw]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("bad id; rm -rf x")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(capture.main(argv), capture.EXIT_GUARD)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("sess-1_ok")
+            self.assertEqual(capture.main(argv), capture.EXIT_OK)
+
+    def test_reused_sandbox_with_claude_dir_rejected(self):
+        path = capture.prepare_sandbox("selftest_resume", {})
+        os.makedirs(os.path.join(path, ".claude"))
+        with self.assertRaises(SystemExit) as cm:
+            capture.prepare_sandbox("selftest_resume", {}, reuse=True)
+        self.assertEqual(cm.exception.code, capture.EXIT_GUARD)
+        self.assertTrue(os.path.isdir(os.path.join(path, ".claude")))
+
+    def test_symlink_sandbox_rejected_and_target_kept(self):
+        target = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, target, True)
+        keep = os.path.join(target, "keep.txt")
+        with open(keep, "w", encoding="utf-8") as f:
+            f.write("x")
+        link = os.path.join(capture.SANDBOX_ROOT, "selftest_symlink")
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(target, link)
+        self.addCleanup(os.unlink, link)
+        for reuse in (False, True):
+            with self.subTest(reuse=reuse):
+                with self.assertRaises(SystemExit) as cm:
+                    capture.prepare_sandbox("selftest_symlink", {}, reuse=reuse)
+                self.assertEqual(cm.exception.code, capture.EXIT_GUARD)
+        self.assertTrue(os.path.exists(keep))
+
+    def test_record_file_extension_by_provider(self):
+        self.assertEqual(capture.record_ext("agy-acp"), ".jsonl")
+        self.assertEqual(capture.record_ext("agy-stream"), ".ndjson")
+        self.assertEqual(capture.record_ext("claude"), ".ndjson")
+        acp_info = {"found_markers": set(capture.load_scenarios()["text"]["expect"]["agy-acp"]),
+                    "session_id": None, "cost_usd": None, "killed": False}
+        with mock.patch.object(capture, "build_argv", return_value=[sys.executable, "-I", capture.FAKE_CLI, "echo"]), \
+                mock.patch.object(capture, "_version", return_value="x"), \
+                mock.patch.object(capture, "_snap", return_value=("", {})), \
+                mock.patch.object(capture, "run_agy_acp", return_value=(set(), acp_info)):
+            rc = capture.main(["--provider", "agy-acp", "--scenario", "text", "--raw-dir", self.raw,
+                               "--tag", "selftest_ext", "--timeout", "5"])
+        self.assertEqual(rc, capture.EXIT_OK)
+        self.assertTrue(os.path.exists(os.path.join(self.raw, "agy-acp", "text__selftest_ext.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(self.raw, "agy-acp", "text__selftest_ext.ndjson")))
+
+    def _run_resume1(self, flags, session_id):
+        expect = capture.load_scenarios()["resume_1"]["expect"]["claude"]
+
+        def fake_run(proc, q, tee, scn, sandbox, policy, opts, deadline):
+            return flags, {"found_markers": set(expect), "session_id": session_id, "cost_usd": 0.0, "killed": False}
+
+        with mock.patch.object(capture, "build_argv", return_value=[sys.executable, "-I", capture.FAKE_CLI, "echo"]), \
+                mock.patch.object(capture, "_version", return_value="x"), \
+                mock.patch.object(capture, "_snap", return_value=("", {})), \
+                mock.patch.object(capture, "run_claude", side_effect=fake_run):
+            return capture.main(["--provider", "claude", "--scenario", "resume_1", "--raw-dir", self.raw,
+                                 "--tag", "selftest_n3", "--timeout", "5"])
+
+    def test_session_id_file_only_on_success(self):
+        path = os.path.join(self.raw, "claude", "last_session_id.txt")
+        self.assertEqual(self._run_resume1(set(), "sess-1"), capture.EXIT_OK)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "sess-1")
+        self.assertEqual(self._run_resume1({capture.EXIT_TIMEOUT}, "sess-2"), capture.EXIT_TIMEOUT)
+        self.assertFalse(os.path.exists(path))
+
+    def test_run_all_rejects_tag_and_raw_dir(self):
+        # Sicherheitsnetz: Schlägt die Prüfung fehl, läuft nur ein Shim statt der echten claude-CLI.
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir, True)
+        os.symlink(sys.executable, os.path.join(bindir, "python3"))
+        shim = os.path.join(bindir, "claude")
+        with open(shim, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\necho called >> "$0.called"\nexit 1\n')
+        os.chmod(shim, 0o755)
+        env = {"PATH": bindir + os.pathsep + "/usr/bin:/bin", "HOME": os.environ.get("HOME", "")}
+        script = os.path.join(capture.HERE, "run_all.sh")
+        for args in (["--tag", "x"], ["--tag=x"], ["--raw-dir", "/tmp/x"], ["--raw-dir=/tmp/x"]):
+            with self.subTest(args=args):
+                res = subprocess.run(["bash", script, "claude", *args], capture_output=True, text=True,
+                                     timeout=30, env=env)
+                self.assertEqual(res.returncode, 2)
+                self.assertIn("--tag/--raw-dir nicht mit run_all.sh", res.stderr)
+        self.assertFalse(os.path.exists(shim + ".called"))
 
     def test_agy_is_tool_step(self):
         nested = {"event": "step_update", "step_update": {"step_type": "tool"}}

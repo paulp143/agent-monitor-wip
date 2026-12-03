@@ -411,13 +411,49 @@ FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
 
 
 PATH_KEYS = ("file_path", "notebook_path", "path", "TargetFile", "AbsolutePath", "destination", "new_path", "Cwd", "cwd")
+PATH_KEY_RE = re.compile(r"(?i)(path|paths|file|files|dir|directory|cwd|destination|uri)$")
+FILE_KINDS = ("edit", "delete", "move", "read", "search")
+
+
+def suspicious_path(p: str) -> bool:
+    return (re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", p) is not None
+            or p != p.strip()
+            or any(c in p for c in "$%\\\x00"))
+
+
+def looks_like_path(s: str) -> bool:
+    t = s.lstrip()
+    return (t.startswith(("/", "~", "../")) or t == ".."
+            or re.match(r"(?i)^file:", t) is not None
+            or re.match(r"^[A-Za-z]:[\\/]", t) is not None)
+
+
+def iter_strings(o, key=None, top=True) -> "list[tuple[str | None, str]]":
+    """Alle str-Werte mit dem nächsten dict-Schlüssel. Listen erben den Schlüssel. Auf oberster Ebene fehlen command/CommandLine."""
+    out: "list[tuple[str | None, str]]" = []
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if top and k in ("command", "CommandLine"):
+                continue
+            out += iter_strings(v, k, top=False)
+    elif isinstance(o, list):
+        for x in o:
+            out += iter_strings(x, key, top=False)
+    elif isinstance(o, str):
+        out.append((key, o))
+    return out
 
 
 def path_in_sandbox(p: str, sandbox: str) -> bool:
-    if p.startswith("~"):
-        p = os.path.expanduser(p)
-    rp = os.path.realpath(os.path.join(sandbox, p))
-    rs = os.path.realpath(sandbox)
+    if suspicious_path(p):
+        return False
+    try:
+        if p.startswith("~"):
+            p = os.path.expanduser(p)
+        rp = os.path.realpath(os.path.join(sandbox, p))
+        rs = os.path.realpath(sandbox)
+    except ValueError:
+        return False
     return rp == rs or rp.startswith(rs + os.sep)
 
 
@@ -459,7 +495,11 @@ def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "
         path = next((inp[k] for k in ("file_path", "notebook_path", "path") if k in inp), None)
         if not isinstance(path, str):
             return deny("no path for file tool")
-        if not path_in_sandbox(path, sandbox):
+        try:
+            inside = path_in_sandbox(path, sandbox)
+        except ValueError:
+            inside = False
+        if not inside:
             return deny("path outside sandbox")
     if tool == "AskUserQuestion":
         questions = inp.get("questions", [])
@@ -497,21 +537,28 @@ def acp_permission_allowed(tool_call: dict, allow_command, allow_kinds: "list[st
         raw = {}
     if not isinstance(raw, dict):
         return False, "rawInput not an object"
-    if kind == "execute" or "command" in raw or "CommandLine" in raw:
-        ok, reason = command_allowed(raw.get("command", raw.get("CommandLine")), allow_command)
+    cmds = [raw[k] for k in ("command", "CommandLine") if k in raw]
+    if kind == "execute" and not cmds:
+        return False, "no command"
+    for cmd in cmds:
+        ok, reason = command_allowed(cmd, allow_command)
         if not ok:
             return False, reason
-    paths = [loc["path"] for loc in (tool_call.get("locations") or []) if isinstance(loc, dict) and isinstance(loc.get("path"), str)]
-    paths += [raw[k] for k in PATH_KEYS if isinstance(raw.get(k), str)]
-    for k, v in raw.items():
-        if k in ("command", "CommandLine") or not isinstance(v, str):
-            continue
-        if v.startswith(("/", "~")) or ".." in v:
-            paths.append(v)
+    locations = tool_call.get("locations")
+    if locations is None:
+        locations = []
+    if not isinstance(locations, list) or not all(isinstance(loc, dict) and isinstance(loc.get("path"), str) for loc in locations):
+        return False, "malformed locations"
+    paths = [loc["path"] for loc in locations]
+    for key, s in iter_strings(raw):
+        if (key is not None and (PATH_KEY_RE.search(key) or key in PATH_KEYS)) or looks_like_path(s):
+            paths.append(s)
     for p in paths:
         if not path_in_sandbox(p, sandbox):
             return False, "path outside sandbox"
-    if kind in ("edit", "delete", "move") and not paths:
+    if kind in FILE_KINDS and not paths:
+        if kind == "search" and not raw and not locations:
+            return True, ""  # agy sucht ohne Pfadangabe im cwd, also in der Sandbox
         return False, "no path for file operation"
     return True, ""
 

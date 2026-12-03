@@ -381,6 +381,8 @@ class ProviderTests(unittest.TestCase):
                          deny("path outside sandbox"))
         self.assertEqual(r(req("Edit", {"old_string": "a"}), "allow", None, ["Edit"], None, sandbox),
                          deny("no path for file tool"))
+        self.assertEqual(r(req("Edit", {"file_path": "a\x00b"}), "allow", None, ["Edit"], None, sandbox),
+                         deny("path outside sandbox"))
         questions = [{"question": "Red or blue?", "options": [{"label": "Red"}, {"label": "Blue"}]}]
         self.assertEqual(
             r(req("AskUserQuestion", {"questions": questions}), "allow", "Red", ["AskUserQuestion"], None, sandbox),
@@ -497,6 +499,29 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(allowed({"kind": "edit"}, None, ["edit"], sandbox), (False, "no path for file operation"))
         self.assertEqual(allowed({"kind": "fetch"}, None, ["execute"], sandbox), (False, "kind not allowed"))
         self.assertEqual(allowed({"kind": "think"}, None, ["think"], sandbox), (True, ""))
+        hardening = [
+            ("zweiter Befehl verboten", {"kind": "execute", "rawInput": {"command": "ls", "CommandLine": "rm -rf ~"}}, "ls", ex, (False, "command not allowed")),
+            ("execute ohne Befehl", {"kind": "execute", "rawInput": {}}, "ls", ex, (False, "no command")),
+            ("read files-Liste außen", {"kind": "read", "rawInput": {"files": ["/etc/passwd"]}}, None, ["read"], (False, "path outside sandbox")),
+            ("read args.file außen", {"kind": "read", "rawInput": {"args": {"file": "/etc/passwd"}}}, None, ["read"], (False, "path outside sandbox")),
+            ("edit verschachtelter path", {"kind": "edit", "rawInput": {"path": "a.txt", "edits": [{"path": "/etc/x"}]}}, None, ["edit"], (False, "path outside sandbox")),
+            ("execute cwd außen", {"kind": "execute", "rawInput": {"command": "ls", "options": {"cwd": "/"}}}, "ls", ex, (False, "path outside sandbox")),
+            ("edit TargetFile file-URI", {"kind": "edit", "rawInput": {"TargetFile": "file:///etc/passwd"}}, None, ["edit"], (False, "path outside sandbox")),
+            ("read ohne Pfad", {"kind": "read", "rawInput": {}}, None, ["read"], (False, "no path for file operation")),
+            ("read locations als String", {"kind": "read", "locations": "x"}, None, ["read"], (False, "malformed locations")),
+            ("read locations ohne dict", {"kind": "read", "locations": ["/etc"]}, None, ["read"], (False, "malformed locations")),
+            ("search ohne Pfad", {"kind": "search", "rawInput": {}}, None, ["search"], (True, "")),
+            ("read path innen", {"kind": "read", "rawInput": {"path": "hello.txt"}}, None, ["read"], (True, "")),
+            ("edit Freitext ist kein Pfad", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "CodeContent": "x\n", "Description": "Editing..."}}, None, ["edit"], (True, "")),
+            ("search Query ist kein Pfad", {"kind": "search", "rawInput": {"SearchPath": ".", "Query": "\\d+ 50%"}}, None, ["search"], (True, "")),
+        ]
+        for name, tool_call, allow_command, kinds, expected in hardening:
+            with self.subTest(name):
+                self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
+
+    def test_iter_strings(self):
+        obj = {"command": "rm -rf ~", "nested": {"command": "x/y"}, "list": [{"a": "b"}, "c"]}
+        self.assertCountEqual(capture.iter_strings(obj), [("command", "x/y"), ("a", "b"), ("list", "c")])
 
     def test_command_allowed(self):
         ca = capture.command_allowed
@@ -516,6 +541,9 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(p("../x", sandbox))
         self.assertFalse(p("/etc/passwd", sandbox))
         self.assertFalse(p("~/x", sandbox))
+        for bad in ("file:///etc/passwd", " /etc/passwd", "$HOME/x", "%2Fetc", "a\x00b"):
+            with self.subTest(bad):
+                self.assertFalse(p(bad, sandbox))
 
     def test_file_tools_includes_read(self):
         self.assertIn("Read", capture.FILE_TOOLS)

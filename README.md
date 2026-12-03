@@ -6,6 +6,8 @@
 
 The goal is a native macOS app that launches and monitors Claude Code and Antigravity agents.
 
+Development and agent notes: see [CLAUDE.md](CLAUDE.md).
+
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -1,43 +1,43 @@
 # Statement of Intent: agent-monitor-whip
 
-Status: bestätigt (explizites "ja" des Users)
+Status: confirmed (explicit "yes" from the user)
 
 ## Outcome
-Eine native Mac-App (Swift/SwiftUI), die alle laufenden Claude-Code- und Antigravity-(`agy`)-Agents in einer Liste nach Projekt zeigt, den Agent markiert, der den User gerade braucht, und ihn direkt zu diesem Agent bringt. Der User steuert die Agents über eine Chat-Ansicht mit gerendertem Markdown.
+A native Mac app (Swift/SwiftUI) that shows all running Claude Code and Antigravity (`agy`) agents in a list by project, marks the agent that the user currently needs, and takes them directly to that agent. The user controls the agents through a chat view with rendered Markdown.
 
 ## User
-Der User selbst, als Solo-Entwickler, der mehrere Agents parallel über verschiedene Projekte laufen lässt.
+The user themselves, as a solo developer who runs several agents in parallel across different projects.
 
 ## Why now
-Der User verliert den Überblick über parallele Agents und übersieht, wann ein Agent auf ihn wartet. Übersehen ist schlimmer als ein Fehlalarm.
+The user loses track of parallel agents and misses when an agent is waiting for them. Missing it is worse than a false alarm.
 
 ## Success
-- Die App zeigt sofort alle Agents mit Status.
-- Bei einer Freigabe-Anfrage kommt eine macOS-Notification. Der User antwortet oder gibt direkt frei.
-- Chats bleiben nach dem Schließen der App erhalten und lassen sich fortsetzen.
+- The app immediately shows all agents with their status.
+- When an approval request comes in, a macOS notification appears. The user responds or approves directly.
+- Chats are kept after the app is closed and can be resumed.
 
 ## Constraint
-- Null Setup pro Tool: Der Monitor startet und hostet die Agents selbst (als Kindprozesse im strukturierten Modus, siehe [D1](../spec/v1-decisions.md)), keine Hooks oder Konfiguration pro Tool.
-- Gefährliche Aktionen fragen immer nach. Es gibt eine feste Sperrliste, die auch durch Auto-Regeln nicht umgangen wird. Sie ist voreingestellt und nur erweiterbar, nicht verkleinerbar.
+- Zero setup per tool: the monitor starts and hosts the agents itself (as child processes in structured mode, see [D1](../spec/v1-decisions.md)), no hooks or configuration per tool.
+- Dangerous actions always ask. There is a fixed blocklist that cannot be bypassed even by auto rules. It is preset and can only be extended, not shrunk.
 
-## Version 1 Umfang
-- Tools: Claude Code und Antigravity (`agy`)
-- Ordnung: flache Liste aller Sessions, gruppiert nach Projekt, frei benennbare Chats
-- Chat-Ansicht mit gerendertem Markdown. Tool-Aufrufe, Denkschritte, Diffs und Todos sind einklappbar.
-- Freigaben per Button, mit optionalen Auto-Regeln pro Agent oder Projekt und fester Sperrliste
-- Text an Agents senden, Agents starten und stoppen
-- Speichern und Fortsetzen von Sessions
-- macOS-Notifications
+## Version 1 scope
+- Tools: Claude Code and Antigravity (`agy`)
+- Organization: flat list of all sessions, grouped by project, freely nameable chats
+- Chat view with rendered Markdown. Tool calls, thinking steps, diffs and todos are collapsible.
+- Approvals via button, with optional auto rules per agent or project and a fixed blocklist
+- Send text to agents, start and stop agents
+- Save and resume sessions
+- macOS notifications
 
 ## Out of scope (Version 1)
-- Web-Dashboard auf localhost (folgt später, mit Notifications)
-- Pipeline-Automatik (Plan, Review, Build, Launch) und Ticket-Ebene
+- Web dashboard on localhost (follows later, with notifications)
+- Pipeline automation (plan, review, build, launch) and ticket level
 - Codex
-- Gemini CLI (veraltet)
-- VS-Code-Extension (folgt später als zweiter Zugang)
-- Cloud-Sync, Team-Funktionen
+- Gemini CLI (deprecated)
+- VS Code extension (follows later as a second access path)
+- Cloud sync, team features
 
-## Offen (für die Spec)
-- Genaue Schnittstelle der Antigravity-CLI (`agy`): Ob und wie sie strukturierten Output und Freigaben liefert.
-- Konkreter Inhalt der Sperrliste.
-- Speicherformat für Sessions und Verlauf.
+## Open (for the spec)
+- Exact interface of the Antigravity CLI (`agy`): whether and how it delivers structured output and approvals.
+- Concrete content of the blocklist.
+- Storage format for sessions and history.

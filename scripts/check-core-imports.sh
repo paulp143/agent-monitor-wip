@@ -1,13 +1,37 @@
 #!/usr/bin/env bash
-# Prüft, dass das Core-Framework keine UI-Frameworks importiert.
-# Exit 0 = sauber, Exit 1 = verbotener Import gefunden (Fundstellen auf stderr).
+# Checks that the Core framework imports no UI frameworks.
+# Also catches attributes (@_exported, @preconcurrency, @_spi(X)), access levels (public import ...),
+# scoped imports (import struct SwiftUI.Color) and submodules (import AppKit.NSWorkspace).
+# Exit 0 = clean, exit 1 = forbidden import found (hits on stderr),
+# exit 2 = check not possible (Core/ missing or grep failed).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FORBIDDEN='^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*import[[:space:]]+(SwiftUI|AppKit|UIKit|Cocoa)\b'
+CORE="$ROOT/Core"
+ATTRS='(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*'
+ACCESS='((public|package|internal|fileprivate|private|open)[[:space:]]+)?'
+KIND='((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?'
+MODULES='(SwiftUI|SwiftUICore|AppKit|UIKit|Cocoa)'
+FORBIDDEN="^[[:space:]]*${ATTRS}${ACCESS}import[[:space:]]+${KIND}${MODULES}([.;[:space:]]|\$)"
 
-if hits="$(grep -rnE "$FORBIDDEN" "$ROOT/Core" --include='*.swift')"; then
-    echo "FEHLER: Core darf keine UI-Frameworks importieren:" >&2
-    echo "$hits" >&2
-    exit 1
+if [[ ! -d "$CORE" ]]; then
+    echo "ERROR: $CORE is missing, import check not possible" >&2
+    exit 2
 fi
+
+status=0
+hits="$(grep -rnE "$FORBIDDEN" "$CORE" --include='*.swift')" || status=$?
+case "$status" in
+    0)
+        echo "ERROR: Core must not import UI frameworks:" >&2
+        echo "$hits" >&2
+        exit 1
+        ;;
+    1)
+        exit 0
+        ;;
+    *)
+        echo "ERROR: grep failed (exit $status), import check not possible" >&2
+        exit 2
+        ;;
+esac

@@ -246,6 +246,11 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(allowed({"kind": "fetch"}, None, sandbox), (False, "fetch not allowed"))
         self.assertEqual(allowed({"kind": "think"}, None, sandbox), (True, ""))
 
+    def test_effective_timeout_uses_config_default(self):
+        cfg = {"default_timeout_s": 77}
+        self.assertEqual(capture.effective_timeout(None, cfg), 77)
+        self.assertEqual(capture.effective_timeout(5, cfg), 5)
+
     def test_agy_is_tool_step(self):
         nested = {"event": "step_update", "step_update": {"step_type": "tool"}}
         self.assertTrue(capture.agy_is_tool_step(nested))

@@ -227,12 +227,16 @@ def _stamm(scenario: str, tag) -> str:
     return f"{scenario}__{tag}" if tag else scenario
 
 
+def effective_timeout(args_timeout, cfg: dict) -> int:
+    return args_timeout or cfg["default_timeout_s"]
+
+
 def _parse_args(argv):
     p = argparse.ArgumentParser(description="S0 Mitschnitt-Gerüst")
     p.add_argument("--provider", required=True, choices=PROVIDERS)
     p.add_argument("--scenario", required=True)
     p.add_argument("--model")
-    p.add_argument("--timeout", type=int, default=120)
+    p.add_argument("--timeout", type=int, default=None)
     p.add_argument("--policy", choices=["allow", "deny", "none"])
     p.add_argument("--raw-dir", default=RAW_ROOT)
     p.add_argument("--tag")
@@ -271,7 +275,7 @@ def run_selftest(args) -> int:
     proc = spawn(argv, sandbox, env)
     q: queue.Queue = queue.Queue()
     readers = start_readers(proc, q, tee)
-    deadline = time.monotonic() + args.timeout
+    deadline = time.monotonic() + effective_timeout(args.timeout, load_config())
     term_info = None
     if scenario == "echo":
         for n in (1, 2):
@@ -795,7 +799,7 @@ def main(argv: "list[str] | None" = None) -> int:
     proc = spawn(argv_out, sandbox, env)
     q: queue.Queue = queue.Queue()
     readers = start_readers(proc, q, tee, out_dir="a2c" if acp else "out")
-    deadline = time.monotonic() + args.timeout
+    deadline = time.monotonic() + effective_timeout(args.timeout, cfg)
     if provider == "claude":
         run_flags, info = run_claude(proc, q, tee, scn, sandbox, policy, args, deadline)
     elif provider == "agy-stream":

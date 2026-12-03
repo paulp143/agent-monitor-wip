@@ -44,8 +44,9 @@ python3 -I scripts/capture/capture.py --provider claude --scenario permission_al
 | 4 | Erwarteter Marker fehlt |
 | 5 | Frühes Ende: EOF vor dem Turn-Ende |
 | 6 | Repo wurde während des Laufs verändert (Abbruch von `run_all.sh`) |
+| 7 | Harness-Fehler (Exception im Harness): der Prozess wird trotzdem beendet und abgeräumt |
 
-Bei mehreren Befunden gewinnt der in dieser Reihenfolge erste: 6, 2, 3, 5, 4, 0.
+Bei mehreren Befunden gewinnt der in dieser Reihenfolge erste: 6, 7, 2, 3, 5, 4, 0.
 
 ## Konfiguration
 
@@ -62,4 +63,8 @@ Fehlende Schlüssel werden mit den Standardwerten aus `capture.py` gefüllt.
 - `--extra-arg` funktioniert nur in der Gleichheitsform: `--extra-arg=--flag` bzw. `--extra-arg=WERT`.
 - Claude-Freigaben laufen über `--permission-prompts host --permission-prompt-tool stdio`. Ohne `--permission-prompt-tool stdio` lehnt Claude 2.1.318 die Freigabe direkt ab.
 - Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht.
-- `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor.
+- `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor. Zusatz-Argumente, die einen Eintrag aus `FORBIDDEN_ARGS` enthalten (etwa `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`), lehnt der Harness mit Exit 2 ab, auch im `--dry-run`.
+- Die Rohdaten von `agy-acp` liegen als `.jsonl`, alle anderen Provider als `.ndjson`.
+- `run_all.sh` lehnt `--tag` und `--raw-dir` ab (Exit 2). Einzelläufe mit `capture.py` sind dafür gedacht.
+- `agy-stream` hat keine Freigabeprüfung im Harness (Befund L2 in `tasks/s0-findings.md`, Abschnitt „Harness-Grenzen“). Die Freigabe-Regeln `allow_command` und `acp_allow_kinds` gelten nur für `claude` und `agy-acp`.
+- `redact.py` verlangt eine Deny-Datei (Standard `~/.config/agent-monitor-whip/redact-deny.txt`). Ohne sie bricht es mit Exit 1 ab, außer mit `--no-deny-file`. `--map-file` darf nicht im Repo liegen (Exit 2). Eingabedateien mit `__` im Namen (Probe-Läufe mit `--tag`) werden nicht als Testdaten zugelassen (Exit 1).

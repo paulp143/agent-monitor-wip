@@ -1,29 +1,71 @@
 import Foundation
 
-/// Ein Projekt ist das Arbeitsverzeichnis eines Agents (D4).
+/// A project is the working directory of an agent (D4).
 ///
-/// Zwei Projekte sind gleich, wenn ihr normalisierter Pfad gleich ist.
-/// Der Anzeigename ist der Ordnername.
+/// Two projects are equal if their canonical paths are equal (D10).
+/// The display name is the folder name.
 public struct Project: Hashable, Identifiable, Sendable {
-    /// Normalisierter absoluter Pfad des Arbeitsverzeichnisses, ohne abschließenden Schrägstrich.
+    /// Canonical absolute path of the working directory, without a trailing slash (except `/`).
+    ///
+    /// If the folder exists, this is the physical path from `realpath(3)`: symlinks are resolved,
+    /// `/tmp/x` becomes `/private/tmp/x`. Claude Code and agy report their working directory the same way.
+    /// If it does not exist, the path is only normalized lexically (`.`/`..` resolved).
     public let path: String
 
-    /// Legt ein Projekt aus der URL des Arbeitsverzeichnisses an.
-    /// - Parameter directory: Datei-URL des Arbeitsverzeichnisses.
+    /// Creates a project from the URL of the working directory and determines the canonical path (D10).
+    ///
+    /// `URL.resolvingSymlinksInPath()` is deliberately not used: on macOS it strips the `/private`
+    /// prefix and would turn `/private/tmp/x` into `/tmp/x`, which is not the physical path.
+    /// - Parameter directory: File URL of the working directory. Any other URL is a programmer
+    ///   error (the folder always comes from a file picker or from a path).
     public init(directory: URL) {
-        var normalized = directory.standardizedFileURL.path(percentEncoded: false)
-        while normalized.count > 1, normalized.hasSuffix("/") {
-            normalized.removeLast()
-        }
-        self.path = normalized
+        precondition(directory.isFileURL, "Project needs a file URL, not \(directory.absoluteString)")
+        let lexical = Self.stripTrailingSlashes(directory.standardizedFileURL.path(percentEncoded: false))
+        self.path = Self.physicalPath(of: lexical) ?? lexical
     }
 
-    /// Stabile Identität des Projekts: der normalisierte Pfad.
+    /// Stable identity of the project: the canonical path.
     public var id: String { path }
 
-    /// Datei-URL des Arbeitsverzeichnisses.
+    /// File URL of the working directory.
     public var directory: URL { URL(filePath: path, directoryHint: .isDirectory) }
 
-    /// Anzeigename: der letzte Pfadbestandteil (Ordnername).
+    /// Display name: the last path component (folder name).
     public var displayName: String { directory.lastPathComponent }
+
+    /// Physical path via `realpath(3)`, `nil` if the path does not exist or cannot be resolved.
+    private static func physicalPath(of path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return stripTrailingSlashes(String(cString: resolved))
+    }
+
+    private static func stripTrailingSlashes(_ path: String) -> String {
+        var trimmed = path
+        while trimmed.count > 1, trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+}
+
+/// Only the path is stored, as a single string (D6).
+/// Decoding does not normalize it again (D10); it only checks that the path is absolute.
+extension Project: Codable {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let stored = try container.decode(String.self)
+        guard stored.hasPrefix("/") else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Project path must be absolute: \(stored)"
+            )
+        }
+        self.path = stored
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(path)
+    }
 }

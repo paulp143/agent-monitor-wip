@@ -63,7 +63,7 @@ Fehlende Schlüssel werden mit den Standardwerten aus `capture.py` gefüllt.
 
 - `--extra-arg` funktioniert nur in der Gleichheitsform: `--extra-arg=--flag` bzw. `--extra-arg=WERT`.
 - Claude-Freigaben laufen über `--permission-prompts host --permission-prompt-tool stdio`. Ohne `--permission-prompt-tool stdio` lehnt Claude 2.1.318 die Freigabe direkt ab.
-- Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht.
+- Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht. Damit umgeht er den Wächter über Allow-Regeln aus den User-Settings (`~/.claude/settings.json`), weil diese Regeln dann ohne Isolation greifen. Er ist nur für die realcfg-Probe gedacht und nicht für reguläre Mitschnitte.
 - `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor. Zusatz-Argumente lehnt der Harness mit Exit 2 ab, auch im `--dry-run`, wenn sie eine dieser Listen treffen:
   - `FORBIDDEN_FLAGS` (exakter Flag-Name vor dem `=`): `--bare`, `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`, `--allowed-tools`, `--permission-mode`, `--permission-prompt-tool`, `--setting-sources`, `--plugin-dir`, `--agents`, `--mode`, `--strict-mcp-config`, `--disable-slash-commands`, `--max-budget-usd`.
   - `FORBIDDEN_SUBSTRINGS` (irgendwo im Argument): `--dangerously`, `--allow-dangerously-skip-permissions`, `bypassPermissions`.

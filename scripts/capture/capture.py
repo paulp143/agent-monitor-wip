@@ -783,10 +783,14 @@ class AcpSession:
                 if not isinstance(tool_call_params, dict):
                     tool_call_params = {}
                 tool_call_id = tool_call_params.get("toolCallId")
-                tool_call = {**self.tool_calls.get(tool_call_id, {}), **tool_call_params}
+                stored = self.tool_calls.get(tool_call_id, {})
+                tool_call = {**stored, **tool_call_params}
                 policy = self.policy
                 if policy == "allow":
                     ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
+                    # Der gespeicherte Stand muss für sich allein passen, damit der Request ihn nicht überdeckt.
+                    if ok and stored.get("kind"):
+                        ok, reason = acp_permission_allowed(stored, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
                     if not ok:
                         policy = "deny"
                         self.tee.write("meta", {"acp_guard_denied": reason, "toolCallId": tool_call_id})

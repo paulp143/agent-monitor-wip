@@ -510,6 +510,30 @@ class ProviderTests(unittest.TestCase):
                   if r["dir"] == "meta" and "acp_answer_error" in r["line"]]
         self.assertEqual(errors, ["AttributeError", "AttributeError"])
 
+    def test_answer_checks_stored_state_separately(self):
+        """E3: Gespeicherter Stand und Request werden je geprüft. Der Request darf einen gespeicherten Pfad nicht überdecken."""
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        raw_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raw_dir, True)
+        tee_path = os.path.join(raw_dir, "stored.ndjson")
+        tee = capture.Tee(tee_path, time.monotonic())
+        scn = copy.deepcopy(self.scns["permission_allow"])
+        scn["acp_allow_kinds"] = ["read"]
+        scn["allow_command"] = None
+        proc = _StubProc()
+        s = capture.AcpSession(proc, None, tee, scn, "allow", time.monotonic() + 60, sandbox)
+        s._notify({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "read", "locations": [{"path": "/etc/passwd"}]}}})
+        s._answer({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {
+            "options": [{"optionId": "a1", "kind": "allow_once"}, {"optionId": "r1", "kind": "reject_once"}],
+            "toolCall": {"toolCallId": "t1", "locations": [], "rawInput": {"path": "hello.txt"}}}})
+        tee.close()
+        replies = [json.loads(line) for line in proc.stdin.written]
+        self.assertEqual(replies[0]["result"], {"outcome": {"outcome": "selected", "optionId": "r1"}})
+        guard = [r["line"] for r in _read_records(tee_path) if r["dir"] == "meta" and "acp_guard_denied" in r["line"]]
+        self.assertEqual(guard, [{"acp_guard_denied": "path outside sandbox", "toolCallId": "t1"}])
+
     def test_acp_choose_option_none_list(self):
         self.assertIsNone(capture.acp_choose_option(None, "allow"))
 

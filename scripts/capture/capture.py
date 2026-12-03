@@ -15,11 +15,27 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
-SANDBOX_ROOT = "/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-sandbox"
-RAW_ROOT = "/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-raw"
+
+def configured_root(env_name: str, leaf: str, environ: "dict[str, str] | None" = None) -> str:
+    """Root path from the environment variable env_name, else <tempfile.gettempdir()>/agent-monitor-whip/<leaf>.
+
+    An empty value counts as unset. The result is absolute and has no trailing slash.
+    Symlinks are kept; guard_cwd compares physical paths (realpath).
+    Same logic as redact.configured_root; test_redact checks that both agree.
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(env_name, "")
+    if not value:
+        value = os.path.join(tempfile.gettempdir(), "agent-monitor-whip", leaf)
+    return os.path.abspath(os.path.expanduser(value))
+
+
+SANDBOX_ROOT = configured_root("S0_SANDBOX_ROOT", "s0-sandbox")
+RAW_ROOT = configured_root("S0_RAW_ROOT", "s0-raw")
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = str(pathlib.Path(HERE).parents[1])
 FAKE_CLI = os.path.join(HERE, "fake_cli.py")

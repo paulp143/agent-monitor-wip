@@ -47,12 +47,61 @@ _TOKEN_PATTERNS = (
     r"1//0[\w-]+",
 )
 _TOKEN_RES = [re.compile(p) for p in _TOKEN_PATTERNS]
+# macOS: /tmp, /var and /etc are symlinks to /private/...; recordings contain both spellings.
+_PRIVATE_LINKED = ("/tmp/", "/var/", "/etc/")
+
+
+def configured_root(env_name: str, leaf: str, environ: "dict[str, str] | None" = None) -> str:
+    """Root path from the environment variable env_name, else <tempfile.gettempdir()>/agent-monitor-whip/<leaf>.
+
+    An empty value counts as unset. The result is absolute and has no trailing slash.
+    Symlinks are kept; guard_cwd compares physical paths (realpath).
+    Same logic as capture.configured_root (scripts run with -I, so a shared module would not be importable).
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(env_name, "")
+    if not value:
+        value = os.path.join(tempfile.gettempdir(), "agent-monitor-whip", leaf)
+    return os.path.abspath(os.path.expanduser(value))
+
+
+def path_variants(root: str) -> "list[str]":
+    """Spellings of a root path: as configured and physical (realpath), each with and without /private.
+
+    Longest first, so the regex alternation takes the longest match.
+    """
+    variants: list[str] = []
+    for p in (root, os.path.realpath(root)):
+        candidates = [p]
+        if p.startswith("/private/"):
+            candidates.append(p[len("/private"):])
+        elif p.startswith(_PRIVATE_LINKED):
+            candidates.append("/private" + p)
+        for c in candidates:
+            if c not in variants:
+                variants.append(c)
+    return sorted(variants, key=len, reverse=True)
+
+
+def sandbox_re(root: str) -> "re.Pattern":
+    """Sandbox root in all spellings, optionally followed by the first subdirectory (the sandbox name).
+
+    The root must end at a path boundary: /x/s0-sandboxfoo does not match.
+    """
+    alternation = "|".join(re.escape(v) for v in path_variants(root))
+    return re.compile(r"(?:" + alternation + r")(?![^/\s\"'])(?:/[^/\s\"']+)?")
+
+
+SANDBOX_ROOT = configured_root("S0_SANDBOX_ROOT", "s0-sandbox")
+RAW_ROOT = configured_root("S0_RAW_ROOT", "s0-raw")
 LEAK_PATTERNS: list[str] = [
     r"/Users/",
     r"-Users-",
     r"(?i)%2FUsers%2F",
     r"(?:/private)?/var/folders/",
     r"/tmp/claude-\d+",
+    r"-(?:private-)?var-folders-",
+    *(re.escape(v) for v in path_variants(SANDBOX_ROOT) + path_variants(RAW_ROOT)),
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
     r"sk-ant-",
     r"ya29\.",
@@ -62,10 +111,11 @@ LEAK_PATTERNS: list[str] = [
 ]
 DENY_FILE_DEFAULT = os.path.expanduser("~/.config/agent-monitor-whip/redact-deny.txt")
 
-_SANDBOX_RE = re.compile(r"(?:/private)?/tmp/claude-NNN/s/000000000000/scratchpad/s0-sandbox(?:/[^/\s\"']+)?")
+_SANDBOX_RE = sandbox_re(SANDBOX_ROOT)
 _TMP_RE = re.compile(r"(?:/private)?/tmp/claude-\d+/[^\s\"']*")
 _VAR_FOLDERS_RE = re.compile(r"(?:/private)?/var/folders/[^\s\"']*")
 _DASH_TMP_RE = re.compile(r"-private-tmp-claude-\d+[A-Za-z0-9._-]*")
+_DASH_VAR_FOLDERS_RE = re.compile(r"-(?:private-)?var-folders-[A-Za-z0-9._-]*")
 _DASH_USERS_RE = re.compile(r"-Users-[A-Za-z0-9._-]+")
 _PCT_USERS_RE = re.compile(r"(?i)%2FUsers%2F[^%\s\"']+")
 _USERS_RE = re.compile(r"/Users/[^/\s\"']+")
@@ -98,6 +148,7 @@ class Redactor:
         s = _TMP_RE.sub("<TMP>", s)
         s = _VAR_FOLDERS_RE.sub("<TMP>", s)
         s = _DASH_TMP_RE.sub("<TMP>", s)
+        s = _DASH_VAR_FOLDERS_RE.sub("<TMP>", s)
         s = _DASH_USERS_RE.sub("<HOME-DASHED>", s)
         s = _PCT_USERS_RE.sub("<HOME>", s)
         if self.home:

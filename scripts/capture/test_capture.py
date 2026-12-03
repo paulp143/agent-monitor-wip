@@ -254,6 +254,14 @@ class CoreTests(unittest.TestCase):
         tee.close()
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
+    def test_tee_fixes_mode_of_existing_file(self):
+        path = os.path.join(self.raw, "old.ndjson")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("alt")
+        os.chmod(path, 0o644)
+        capture.Tee(path, time.monotonic()).close()
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
     def test_tee_write_after_close_is_noop(self):
         tee = capture.Tee(os.path.join(self.raw, "late.ndjson"), time.monotonic())
         tee.close()

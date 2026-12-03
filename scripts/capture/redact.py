@@ -199,8 +199,15 @@ def _describe(pattern: str, text: str, m: "re.Match") -> str:
     return f"{pattern} | {ctx}"
 
 
+def _open_private(path: str):
+    """Schreibt nur für den Eigentümer lesbar (0600), auch bei einer vorhandenen Datei mit anderem Modus."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
 def redact_file(src: str, dst: str, r: Redactor) -> None:
-    with open(src, encoding="utf-8") as fin, open(dst, "w", encoding="utf-8") as fout:
+    with open(src, encoding="utf-8") as fin, _open_private(dst) as fout:
         for line in fin:
             if not line.strip():
                 continue
@@ -265,9 +272,11 @@ def main(argv: "list[str] | None" = None) -> int:
 
         os.makedirs(args.out, exist_ok=True)
         for name in names:
-            shutil.move(os.path.join(tmp, name), os.path.join(args.out, name))
+            dst = os.path.join(args.out, name)
+            shutil.move(os.path.join(tmp, name), dst)
+            os.chmod(dst, 0o600)
         if args.map_file:
-            with open(args.map_file, "w", encoding="utf-8") as f:
+            with _open_private(args.map_file) as f:
                 json.dump(uuid_map, f, ensure_ascii=False, indent=2)
         return 0
     finally:

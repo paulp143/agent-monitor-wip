@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -85,6 +86,18 @@ class RedactTests(unittest.TestCase):
                 results.append(json.loads(f.readline())["id"])
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0], "<UUID-1>")
+
+    def test_map_and_output_files_owner_only(self):
+        mapfile = os.path.join(self.tmp, "map.json")
+        with open(mapfile, "w", encoding="utf-8") as f:
+            f.write("{}")
+        os.chmod(mapfile, 0o644)
+        src = os.path.join(self.tmp, "in")
+        out = os.path.join(self.tmp, "out")
+        self._write(src, "a.ndjson", json.dumps({"id": "11111111-2222-4333-8444-555555555555"}) + "\n")
+        self.assertEqual(redact.main(["--in", src, "--out", out, "--map-file", mapfile, "--no-deny-file"]), 0)
+        self.assertEqual(stat.S_IMODE(os.stat(mapfile).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(out, "a.ndjson")).st_mode), 0o600)
 
     def test_drop_keys(self):
         r = Redactor("/Users/x", [])

@@ -52,7 +52,9 @@ class Tee:
 
     def __init__(self, path: str, t0: float):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self._f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)  # auch für eine bereits vorhandene Datei mit anderem Modus
+        self._f = os.fdopen(fd, "w", encoding="utf-8")
         self._t0 = t0
         self._lock = threading.Lock()
         self._closed = False

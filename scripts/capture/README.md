@@ -1,8 +1,8 @@
-# Mitschnitt-Gerüst (S0)
+# Capture scaffold (S0)
 
-Zeichnet die Schnittstellen von Claude Code (`claude -p`, stream-json) und agy (stream-json und acp) auf.
-Die Läufe starten **nur** in der Sandbox `$S0_SANDBOX_ROOT`, nie im Repo.
-Rohdaten landen in `$S0_RAW_ROOT/` und werden nie committet.
+Records the interfaces of Claude Code (`claude -p`, stream-json) and agy (stream-json and acp).
+The runs start **only** in the sandbox `$S0_SANDBOX_ROOT`, never in the repo.
+Raw data goes to `$S0_RAW_ROOT/` and is never committed.
 Unless set, the defaults are `<Temp>/agent-monitor-whip/s0-sandbox` and `<Temp>/agent-monitor-whip/s0-raw`.
 `<Temp>` is `tempfile.gettempdir()`, on macOS a folder below `/var/folders/`.
 To print the effective values (from the repository root):
@@ -10,74 +10,74 @@ To print the effective values (from the repository root):
 ```bash
 python3 -I -c 'import sys; sys.path.insert(0, "scripts/capture"); import capture; print(capture.SANDBOX_ROOT); print(capture.RAW_ROOT)'
 ```
-Die Bereinigung dazu macht `redact.py`.
+The redaction for this is done by `redact.py`.
 
-## Befehle
+## Commands
 
-Selbsttest (ohne echte CLI, nur Standardbibliothek):
+Self-test (without a real CLI, standard library only):
 
 ```bash
 cd "$(git rev-parse --show-toplevel)" && python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v
 ```
 
-Trockenlauf (zeigt die argv, startet nichts):
+Dry run (shows the argv, starts nothing):
 
 ```bash
 cd "$(git rev-parse --show-toplevel)" && python3 -I scripts/capture/capture.py --provider claude --scenario permission_allow --dry-run
 ```
 
-Alle Szenarien eines Providers (echte CLI, kostet Subscription-Kontingent):
+All scenarios of one provider (real CLI, uses subscription quota):
 
 ```bash
 bash scripts/capture/run_all.sh claude
 bash scripts/capture/run_all.sh agy-stream --model MODELL
 ```
 
-Einzelner Lauf, optional mit `--tag` (Dateistamm `szenario__tag`):
+Single run, optionally with `--tag` (file stem `szenario__tag`):
 
 ```bash
 python3 -I scripts/capture/capture.py --provider claude --scenario permission_allow --tag pc4
 ```
 
-`run_all.sh` nimmt zusätzlich `--only a,b` (Filter) und `--budget-cap X` entgegen.
+`run_all.sh` additionally accepts `--only a,b` (filter) and `--budget-cap X`.
 
 ## Exit-Codes
 
-| Code | Bedeutung |
+| Code | Meaning |
 |---|---|
-| 0 | Alles in Ordnung |
-| 2 | Guard: Pfad oder Name ungültig, Szenario/Provider unbekannt, `resume` ohne Session-ID |
-| 3 | Timeout (`--timeout`, Standard 120 s) |
-| 4 | Erwarteter Marker fehlt |
-| 5 | Frühes Ende: EOF vor dem Turn-Ende |
-| 6 | Repo wurde während des Laufs verändert (Abbruch von `run_all.sh`) |
-| 7 | Harness-Fehler (Exception im Harness): der Prozess wird trotzdem beendet und abgeräumt |
-| 8 | Anmeldung fehlt (`agy acp` meldet einen Auth-Fehler bei `session/new` oder `session/prompt`). `run_all.sh` bricht sofort ab, ohne Wiederholung, mit Exit 8 |
+| 0 | All good |
+| 2 | Guard: path or name invalid, scenario/provider unknown, `resume` without session ID |
+| 3 | Timeout (`--timeout`, default 120 s) |
+| 4 | Expected marker missing |
+| 5 | Early end: EOF before the end of the turn |
+| 6 | Repo was changed during the run (abort of `run_all.sh`) |
+| 7 | Harness error (exception in the harness): the process is still terminated and cleaned up |
+| 8 | Sign-in missing (`agy acp` reports an auth error at `session/new` or `session/prompt`). `run_all.sh` aborts immediately, without retry, with exit 8 |
 
-Bei mehreren Befunden gewinnt der in dieser Reihenfolge erste: 6, 7, 8, 2, 3, 5, 4, 0.
+With several findings, the first in this order wins: 6, 7, 8, 2, 3, 5, 4, 0.
 
-## Konfiguration
+## Configuration
 
 `scripts/capture/config.json`:
 
-- `budget_cap_usd`: Summe über einen `run_all`-Lauf, `0` schaltet die Kappe aus.
-- `max_budget_usd_per_run`: wird als `--max-budget-usd` an `claude` übergeben.
-- `default_timeout_s`, `max_attempts`: Standardwerte für Timeout und Versuche.
+- `budget_cap_usd`: total over one `run_all` run, `0` turns the cap off.
+- `max_budget_usd_per_run`: passed as `--max-budget-usd` to `claude`.
+- `default_timeout_s`, `max_attempts`: default values for timeout and attempts.
 
-Fehlende Schlüssel werden mit den Standardwerten aus `capture.py` gefüllt.
+Missing keys are filled with the default values from `capture.py`.
 
-## Hinweise
+## Notes
 
-- `--extra-arg` funktioniert nur in der Gleichheitsform: `--extra-arg=--flag` bzw. `--extra-arg=WERT`.
-- Claude-Freigaben laufen über `--permission-prompts host --permission-prompt-tool stdio`. Ohne `--permission-prompt-tool stdio` lehnt Claude 2.1.318 die Freigabe direkt ab.
-- Claude läuft standardmäßig isoliert (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` entfernt genau diese drei Flags und ist nur für den vergleichenden Lauf gedacht. Damit umgeht er den Wächter über Allow-Regeln aus den User-Settings (`~/.claude/settings.json`), weil diese Regeln dann ohne Isolation greifen. Er ist nur für die realcfg-Probe gedacht und nicht für reguläre Mitschnitte.
-- `--dangerously-skip-permissions`, `--bare` und `bypassPermissions` kommen nie vor. Zusatz-Argumente lehnt der Harness mit Exit 2 ab, auch im `--dry-run`, wenn sie eine dieser Listen treffen:
-  - `FORBIDDEN_FLAGS` (exakter Flag-Name vor dem `=`): `--bare`, `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`, `--allowed-tools`, `--permission-mode`, `--permission-prompt-tool`, `--setting-sources`, `--plugin-dir`, `--agents`, `--mode`, `--strict-mcp-config`, `--disable-slash-commands`, `--max-budget-usd`.
-  - `FORBIDDEN_SUBSTRINGS` (irgendwo im Argument): `--dangerously`, `--allow-dangerously-skip-permissions`, `bypassPermissions`.
-  - Begründung: Diese Flags steuern Isolation, Freigaben und Kosten. Sie gehören nur in `scenarios.json` und in die Basis-argv von `build_argv`, nie in `--extra-arg`. Die Prüfung gilt nur für `--extra-arg`, nicht für `scenarios.json`. Die Liste ist bewusst eng: im Zweifel lehnt der Harness ab.
-- `--ta x` wird abgelehnt (argparse, Exit 2), weil `allow_abbrev` ausgeschaltet ist. Lange Optionen müssen vollständig angegeben werden.
-- Hinweis zu den Proben aus Task 5: `--extra-arg=--setting-sources` und `--extra-arg=--permission-mode=...` sind seit Task 5d nicht mehr möglich (Exit 2). `--extra-arg=--safe-mode` und `--extra-arg=--model` bleiben erlaubt.
-- Die Rohdaten von `agy-acp` liegen als `.jsonl`, alle anderen Provider als `.ndjson`.
-- `run_all.sh` lehnt `--tag` und `--raw-dir` ab (Exit 2). Einzelläufe mit `capture.py` sind dafür gedacht.
-- `agy-stream` hat keine Freigabeprüfung im Harness (Befund L2 in `tasks/s0-findings.md`, Abschnitt „Harness-Grenzen“). Die Freigabe-Regeln `allow_command` und `acp_allow_kinds` gelten nur für `claude` und `agy-acp`.
-- `redact.py` verlangt eine Deny-Datei (Standard `~/.config/agent-monitor-whip/redact-deny.txt`). Ohne sie bricht es mit Exit 1 ab, außer mit `--no-deny-file`. `--map-file` darf nicht im Repo liegen (Exit 2). Eingabedateien mit `__` im Namen (Probe-Läufe mit `--tag`) werden nicht als Testdaten zugelassen (Exit 1).
+- `--extra-arg` works only in the equals form: `--extra-arg=--flag` or `--extra-arg=WERT`.
+- Claude approvals run via `--permission-prompts host --permission-prompt-tool stdio`. Without `--permission-prompt-tool stdio`, Claude 2.1.318 rejects the approval directly.
+- Claude runs isolated by default (`--setting-sources project --strict-mcp-config --disable-slash-commands`). `--real-config` removes exactly these three flags and is only intended for the comparison run. It thereby bypasses the guard via allow rules from the user settings (`~/.claude/settings.json`), because these rules then apply without isolation. It is intended only for the realcfg probe and not for regular captures.
+- `--dangerously-skip-permissions`, `--bare` and `bypassPermissions` never occur. The harness rejects extra arguments with exit 2, also in `--dry-run`, if they match one of these lists:
+  - `FORBIDDEN_FLAGS` (exact flag name before the `=`): `--bare`, `--add-dir`, `--settings`, `--mcp-config`, `--allowedTools`, `--allowed-tools`, `--permission-mode`, `--permission-prompt-tool`, `--setting-sources`, `--plugin-dir`, `--agents`, `--mode`, `--strict-mcp-config`, `--disable-slash-commands`, `--max-budget-usd`.
+  - `FORBIDDEN_SUBSTRINGS` (anywhere in the argument): `--dangerously`, `--allow-dangerously-skip-permissions`, `bypassPermissions`.
+  - Reason: These flags control isolation, approvals and costs. They belong only in `scenarios.json` and in the base argv of `build_argv`, never in `--extra-arg`. The check applies only to `--extra-arg`, not to `scenarios.json`. The list is deliberately narrow: in case of doubt the harness rejects.
+- `--ta x` is rejected (argparse, exit 2), because `allow_abbrev` is switched off. Long options must be given in full.
+- Note on the probes from Task 5: `--extra-arg=--setting-sources` and `--extra-arg=--permission-mode=...` are no longer possible since Task 5d (exit 2). `--extra-arg=--safe-mode` and `--extra-arg=--model` remain allowed.
+- The raw data of `agy-acp` are stored as `.jsonl`, all other providers as `.ndjson`.
+- `run_all.sh` rejects `--tag` and `--raw-dir` (exit 2). Single runs with `capture.py` are intended for these.
+- `agy-stream` has no approval check in the harness (finding L2 in `tasks/s0-findings.md`, section “Harness limits”). The approval rules `allow_command` and `acp_allow_kinds` apply only to `claude` and `agy-acp`.
+- `redact.py` requires a deny file (default `~/.config/agent-monitor-whip/redact-deny.txt`). Without it, it aborts with exit 1, except with `--no-deny-file`. `--map-file` must not be in the repo (exit 2). Input files with `__` in their name (probe runs with `--tag`) are not accepted as test data (exit 1).

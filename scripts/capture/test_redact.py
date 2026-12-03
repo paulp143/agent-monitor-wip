@@ -99,6 +99,18 @@ class RedactTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(mapfile).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(out, "a.ndjson")).st_mode), 0o600)
 
+    def test_neutralize_keys(self):
+        r = Redactor("/Users/x", [])
+        out = r.redact_obj({"rate_limit_info": {"utilization": 0.42, "status": "allowed", "resetsAt": 1764800000}})
+        self.assertEqual(out, {"rate_limit_info": {"utilization": 0, "status": "allowed", "resetsAt": 0}})
+
+    def test_neutralize_keeps_types(self):
+        r = Redactor("/Users/x", [])
+        out = r.redact_obj({"overageStatus": "rejected", "timestamp": "2026", "rateLimitType": None,
+                            "fast_mode_disabled_reason": {"a": 1, "b": [True]}, "resets_at": 5.5})
+        self.assertEqual(out, {"overageStatus": "<NEUTRAL>", "timestamp": "<NEUTRAL>", "rateLimitType": None,
+                               "fast_mode_disabled_reason": {"a": 0, "b": [False]}, "resets_at": 0})
+
     def test_drop_keys(self):
         r = Redactor("/Users/x", [])
         out = r.redact_obj({"account": {"a": 1}, "plugins": [{"name": "a", "source": "b"}],

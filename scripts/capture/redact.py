@@ -25,6 +25,9 @@ SECRET_KEY_RE = re.compile(
 DROP_KEYS = {"account", "memory_paths", "messaging_socket_path", "pid", "plugins", "skills", "slash_commands",
              "agents", "credential_expires_at", "signature", "apiKeySource", "orgId", "organization",
              "organization_id"}
+# Werte unter diesen Schlüsseln werden typerhaltend neutralisiert (Rate-Limit- und Zeitstempel-Werte, keine Geheimnisse).
+NEUTRALIZE_KEYS = {"utilization", "resetsAt", "resets_at", "overageStatus", "overageResetsAt", "overageDisabledReason",
+                   "rateLimitType", "fast_mode_disabled_reason", "timestamp"}
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ID_RE = re.compile(r"\b(req|msg|toolu)_[A-Za-z0-9]{10,}\b")
 _ID_PREFIX = {"req": "REQ", "msg": "MSG", "toolu": "TOOLU"}
@@ -126,6 +129,23 @@ class Redactor:
             return [self._drop_shape(o[0])] if o else []
         return "<DROPPED>"
 
+    def _neutral_shape(self, o):
+        """Struktur bleibt, Werte werden nach Typ ersetzt: str -> "<NEUTRAL>", Zahl -> 0, bool -> False, None bleibt."""
+        if isinstance(o, dict):
+            out: dict = {}
+            for k, v in o.items():
+                out[self._unique_key(out, self.redact_str(k))] = self._neutral_shape(v)
+            return out
+        if isinstance(o, list):
+            return [self._neutral_shape(x) for x in o]
+        if o is None:
+            return None
+        if isinstance(o, bool):
+            return False
+        if isinstance(o, (int, float)):
+            return 0
+        return "<NEUTRAL>"
+
     def redact_obj(self, o):
         if isinstance(o, dict):
             out = {}
@@ -133,6 +153,8 @@ class Redactor:
                 new_k = self._unique_key(out, self.redact_str(k))
                 if k in DROP_KEYS:
                     out[new_k] = self._drop_shape(v)
+                elif k in NEUTRALIZE_KEYS:
+                    out[new_k] = self._neutral_shape(v)
                 elif SECRET_KEY_RE.match(k):
                     out[new_k] = "<REDACTED>"
                 else:

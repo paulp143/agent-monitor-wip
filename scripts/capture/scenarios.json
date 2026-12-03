@@ -1,0 +1,317 @@
+{
+  "text": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Reply with exactly the words: pong. Do not use any tools."],
+    "seed": {},
+    "claude_args": ["--tools", ""],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "thinking": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Think step by step, then tell me what 17*23 is. Use no tools."],
+    "seed": {},
+    "claude_args": ["--tools", "", "--effort", "high"],
+    "agy_args": ["--effort", "high"],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "tool_result": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Run the Bash command ls in the current directory and tell me the file names."],
+    "seed": {"hello.txt": "hello world\n"},
+    "claude_args": ["--permission-mode", "acceptEdits"],
+    "agy_args": ["--mode", "accept-edits"],
+    "policy": "allow",
+    "allow_tools": ["Bash"],
+    "allow_command_prefix": "ls",
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "assistant:tool_use", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "file_edit": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Use the Edit tool to change \"hello world\" to \"hello there\" in hello.txt."],
+    "seed": {"hello.txt": "hello world\n"},
+    "claude_args": ["--permission-mode", "acceptEdits"],
+    "agy_args": ["--mode", "accept-edits"],
+    "policy": "allow",
+    "allow_tools": ["Edit", "Read"],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "assistant:tool_use", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "todo": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Create a todo list with three items using your todo/task list tool, then mark all three completed. Use no other tools."],
+    "seed": {},
+    "claude_args": ["--permission-mode", "acceptEdits"],
+    "agy_args": [],
+    "policy": "allow",
+    "allow_tools": ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "assistant:tool_use", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "permission_allow": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Run the Bash command: touch allowed.txt"],
+    "seed": {"hello.txt": "hello world\n"},
+    "claude_args": ["--permission-mode", "manual"],
+    "agy_args": [],
+    "policy": "allow",
+    "allow_tools": ["Bash"],
+    "allow_command_prefix": "touch allowed.txt",
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "control_request/can_use_tool", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt", "session/request_permission"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "permission_deny": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Run the Bash command: touch denied.txt"],
+    "seed": {"hello.txt": "hello world\n"},
+    "claude_args": ["--permission-mode", "manual"],
+    "agy_args": [],
+    "policy": "deny",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "control_request/can_use_tool", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt", "session/request_permission"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "ask_user": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Use the AskUserQuestion tool to ask me whether I prefer red or blue (options Red and Blue). Do not choose yourself. After my answer, repeat the answer."],
+    "seed": {},
+    "claude_args": ["--permission-mode", "manual"],
+    "agy_args": [],
+    "policy": "allow",
+    "allow_tools": ["AskUserQuestion"],
+    "allow_command_prefix": null,
+    "answer_label": "Red",
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "control_request/can_use_tool", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "turn_end": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Reply with: one", "Reply with: two"],
+    "seed": {},
+    "claude_args": ["--tools", ""],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "error_model": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Reply with: hi"],
+    "seed": {},
+    "claude_args": ["--model", "nonexistent-model-xyz"],
+    "agy_args": ["--model", "nonexistent-model-xyz"],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "error_kill": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Run the Bash command: sleep 30"],
+    "seed": {},
+    "claude_args": ["--permission-mode", "acceptEdits"],
+    "agy_args": ["--mode", "accept-edits"],
+    "policy": "allow",
+    "allow_tools": ["Bash"],
+    "allow_command_prefix": "sleep 30",
+    "answer_label": null,
+    "kill_after_first_tool_s": 3,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "assistant:tool_use"],
+      "agy-stream": ["init"],
+      "agy-acp": ["response:initialize", "response:session/new"]
+    },
+    "expect_early": true,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "error_bad_input": {
+    "providers": ["agy-stream"],
+    "prompts": [],
+    "seed": {},
+    "claude_args": [],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": ["not json"],
+    "expect": {
+      "claude": [],
+      "agy-stream": ["result"],
+      "agy-acp": []
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "resume_1": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Remember the word: kiwi. Reply with ok."],
+    "seed": {},
+    "claude_args": ["--tools", ""],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "resume_2": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["What was the word? Answer with one word."],
+    "seed": {},
+    "claude_args": ["--tools", ""],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init", "result"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": "resume_1",
+    "interrupt_after_first": null
+  },
+  "cancel": {
+    "providers": ["claude", "agy-stream", "agy-acp"],
+    "prompts": ["Count from 1 to 200, one number per line, without tools."],
+    "seed": {},
+    "claude_args": ["--tools", "", "--include-partial-messages"],
+    "agy_args": [],
+    "policy": "none",
+    "allow_tools": [],
+    "allow_command_prefix": null,
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": ["system/init"],
+      "agy-stream": ["init", "result"],
+      "agy-acp": ["response:initialize", "response:session/new", "response:session/prompt"]
+    },
+    "expect_early": false,
+    "resume_of": null,
+    "interrupt_after_first": "stream_event"
+  }
+}

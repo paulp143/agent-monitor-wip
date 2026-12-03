@@ -96,5 +96,160 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(capture.pick_exit(set()), 0)
 
 
+class ProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.raw = tempfile.mkdtemp()
+        self.cfg = dict(capture.DEFAULT_CONFIG)
+        self.scns = capture.load_scenarios()
+
+    def tearDown(self):
+        shutil.rmtree(self.raw, ignore_errors=True)
+
+    def test_build_argv_claude_isolated(self):
+        argv = capture.build_argv("claude", self.scns["permission_allow"], None, self.cfg, [], None)
+        for piece in (
+            "--setting-sources",
+            "project",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--permission-prompts",
+            "host",
+        ):
+            self.assertIn(piece, argv)
+        i = argv.index("--max-budget-usd")
+        self.assertEqual(argv[i + 1], "0.25")
+
+    def test_build_argv_never_dangerous(self):
+        forbidden = ("--dangerously-skip-permissions", "--bare", "bypassPermissions")
+        for name, scn in self.scns.items():
+            for prov in scn["providers"]:
+                argv = capture.build_argv(prov, scn, None, self.cfg, [], None)
+                joined = " ".join(argv)
+                for bad in forbidden:
+                    self.assertNotIn(bad, joined, f"{name}/{prov}")
+
+    def test_build_argv_tools_empty_pair(self):
+        argv = capture.build_argv("claude", self.scns["text"], None, self.cfg, [], None)
+        i = argv.index("--tools")
+        self.assertEqual(argv[i + 1], "")
+
+    def test_build_argv_model_override(self):
+        argv = capture.build_argv("claude", self.scns["error_model"], None, self.cfg, [], None)
+        self.assertEqual(argv.count("--model"), 1)
+        self.assertEqual(argv[argv.index("--model") + 1], "nonexistent-model-xyz")
+
+    def test_extra_arg_equals_form(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = capture.main(
+                ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", self.raw,
+                 "--extra-arg=--setting-sources", "--extra-arg="]
+            )
+        self.assertEqual(rc, 0)
+        argv = json.loads(buf.getvalue())["argv"]
+        self.assertEqual(argv[-2:], ["--setting-sources", ""])
+
+    def test_dry_run_first_lines_initialize(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = capture.main(
+                ["--provider", "claude", "--scenario", "permission_allow", "--dry-run",
+                 "--raw-dir", self.raw, "--claude-initialize"]
+            )
+        self.assertEqual(rc, 0)
+        first = json.loads(buf.getvalue())["first_lines"]
+        self.assertEqual(first[0]["request"]["subtype"], "initialize")
+
+    def test_claude_permission_reply_shapes(self):
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+
+        def req(tool, inp):
+            return {"type": "control_request", "request_id": "r1",
+                    "request": {"subtype": "can_use_tool", "tool_name": tool, "tool_use_id": "t1", "input": inp}}
+
+        def allow(upd):
+            return {"type": "control_response", "response": {"subtype": "success", "request_id": "r1",
+                    "response": {"behavior": "allow", "updatedInput": upd}}}
+
+        def deny(msg):
+            return {"type": "control_response", "response": {"subtype": "success", "request_id": "r1",
+                    "response": {"behavior": "deny", "message": msg}}}
+
+        bash = req("Bash", {"command": "touch allowed.txt"})
+        r = capture.claude_permission_reply
+        self.assertEqual(r(bash, "allow", None, ["Bash"], "touch allowed.txt", sandbox),
+                         allow({"command": "touch allowed.txt"}))
+        self.assertEqual(r(bash, "deny", None, ["Bash"], None, sandbox), deny("Denied by capture harness"))
+        self.assertEqual(r(bash, "none", None, ["Bash"], None, sandbox), deny("unexpected permission request"))
+        self.assertEqual(r(bash, "allow", None, [], None, sandbox), deny("tool not allowed by capture harness"))
+        self.assertEqual(r(req("Bash", {"command": "rm x"}), "allow", None, ["Bash"], "touch allowed.txt", sandbox),
+                         deny("command not allowed by capture harness"))
+        self.assertEqual(r(req("Edit", {"file_path": "../x"}), "allow", None, ["Edit"], None, sandbox),
+                         deny("path outside sandbox"))
+        questions = [{"question": "Red or blue?", "options": [{"label": "Red"}, {"label": "Blue"}]}]
+        self.assertEqual(
+            r(req("AskUserQuestion", {"questions": questions}), "allow", "Red", ["AskUserQuestion"], None, sandbox),
+            allow({"questions": questions, "answers": {"Red or blue?": "Red"}}),
+        )
+
+    def test_acp_permission_choice(self):
+        c = capture.acp_choose_option
+        self.assertEqual(c([{"optionId": "a", "kind": "allow_once"}], "allow"), "a")
+        self.assertEqual(c([{"optionId": "b", "kind": "allow_always"}, {"optionId": "c", "kind": "reject_once"}], "allow"), "b")
+        self.assertEqual(c([{"optionId": "x", "kind": "reject_once"}], "deny"), "x")
+        self.assertIsNone(c([], "allow"))
+
+    def test_markers_claude(self):
+        found = capture.markers_claude({"type": "result", "subtype": "success"})
+        self.assertIn("result", found)
+        self.assertIn("result/success", found)
+        msg = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}}
+        self.assertIn("assistant:tool_use", capture.markers_claude(msg))
+
+    def test_markers_acp_response(self):
+        self.assertEqual(capture.markers_acp({"id": 1, "result": {}}, {1: "initialize"}), {"response:initialize"})
+
+    def test_scenarios_json_complete(self):
+        fields = ["providers", "prompts", "seed", "claude_args", "agy_args", "policy", "allow_tools",
+                  "allow_command_prefix", "answer_label", "kill_after_first_tool_s", "raw_input_lines",
+                  "expect", "expect_early", "resume_of", "interrupt_after_first"]
+        for name, scn in self.scns.items():
+            for f in fields:
+                self.assertIn(f, scn, f"{name} fehlt {f}")
+            for key, val in scn["expect"].items():
+                self.assertIsInstance(val, list, f"{name}.expect.{key}")
+        self.assertEqual(self.scns["resume_2"]["resume_of"], "resume_1")
+
+    def test_resume_reuses_sandbox(self):
+        path = capture.prepare_sandbox("resume_1", {})
+        keep = os.path.join(path, "keep.txt")
+        with open(keep, "w", encoding="utf-8") as f:
+            f.write("x")
+        capture.prepare_sandbox("resume_1", {}, reuse=True)
+        self.assertTrue(os.path.exists(keep))
+
+    def test_load_config_defaults(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty, True)
+        with mock.patch.object(capture, "HERE", empty):
+            self.assertEqual(capture.load_config(), capture.DEFAULT_CONFIG)
+            with open(os.path.join(empty, "config.json"), "w", encoding="utf-8") as f:
+                json.dump({"budget_cap_usd": 1.5}, f)
+            cfg = capture.load_config()
+        self.assertEqual(cfg["budget_cap_usd"], 1.5)
+        self.assertEqual(cfg["max_attempts"], capture.DEFAULT_CONFIG["max_attempts"])
+
+    def test_real_config_removes_only_isolation_flags(self):
+        scn = self.scns["permission_allow"]
+        iso = capture.build_argv("claude", scn, None, self.cfg, ["--foo", "bar"], None)
+        real = capture.build_argv("claude", scn, None, self.cfg, ["--foo", "bar"], None, real_config=True)
+        removed = ["--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands"]
+        expected = list(iso)
+        for piece in removed:
+            expected.remove(piece)
+        self.assertEqual(real, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

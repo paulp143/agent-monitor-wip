@@ -209,7 +209,17 @@ def build_argv(provider: str, scn: dict, model, cfg: dict, extra_args: "list[str
         model_args = [] if "--model" in claude_args else ["--model", model or "haiku"]
         resume = ["--resume", resume_id] if resume_id else []
         return base + model_args + resume + claude_args + list(extra_args)
-    raise ValueError(f"provider not implemented yet: {provider}")
+    if provider == "agy-stream":
+        agy_args = list(scn.get("agy_args", []))
+        argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--print-timeout", "90s"]
+        if model and "--model" not in agy_args:
+            argv += ["--model", model]
+        if resume_id:
+            argv += ["--conversation", resume_id]
+        return argv + agy_args + list(extra_args)
+    if provider == "agy-acp":
+        return ["agy", "acp", "--disable-telemetry"] + list(scn.get("agy_args", [])) + list(extra_args)
+    raise ValueError(f"unknown provider: {provider}")
 
 
 def _stamm(scenario: str, tag) -> str:
@@ -296,20 +306,463 @@ def _close_pipes(proc: subprocess.Popen) -> None:
             stream.close()
 
 
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    path = os.path.join(HERE, "config.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    return cfg
+
+
+def load_scenarios() -> dict:
+    with open(os.path.join(HERE, "scenarios.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def markers_claude(obj: dict) -> "set[str]":
+    if not isinstance(obj, dict) or "type" not in obj:
+        return set()
+    t = obj["type"]
+    out = {t}
+    if "subtype" in obj:
+        out.add(f"{t}/{obj['subtype']}")
+    if t == "control_request" and isinstance(obj.get("request"), dict):
+        out.add("control_request/" + str(obj["request"].get("subtype")))
+    if t == "assistant":
+        content = (obj.get("message") or {}).get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and "type" in block:
+                    out.add("assistant:" + str(block["type"]))
+    return out
+
+
+def markers_agy_stream(obj: dict) -> "set[str]":
+    if isinstance(obj, dict) and "event" in obj:
+        return {obj["event"]}
+    return set()
+
+
+def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
+    if not isinstance(obj, dict):
+        return set()
+    if "method" in obj:
+        return {obj["method"]}
+    if obj.get("id") in pending:
+        return {"response:" + pending[obj["id"]]}
+    return set()
+
+
+WRITE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
+
+
+def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "list[str]", allow_command_prefix, sandbox: str) -> dict:
+    rid = req["request_id"]
+    r = req["request"]
+    tool = r["tool_name"]
+    inp = r.get("input", {})
+
+    def reply(body: dict) -> dict:
+        return {"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": body}}
+
+    def deny(msg: str) -> dict:
+        return reply({"behavior": "deny", "message": msg})
+
+    if policy == "none":
+        return deny("unexpected permission request")
+    if policy == "deny":
+        return deny("Denied by capture harness")
+    if tool not in allow_tools:
+        return deny("tool not allowed by capture harness")
+    if tool == "Bash" and allow_command_prefix and not str(inp.get("command", "")).startswith(allow_command_prefix):
+        return deny("command not allowed by capture harness")
+    if tool in WRITE_TOOLS and "file_path" in inp:
+        target = os.path.realpath(os.path.join(sandbox, inp["file_path"]))
+        if not target.startswith(os.path.realpath(sandbox) + os.sep):
+            return deny("path outside sandbox")
+    if tool == "AskUserQuestion":
+        questions = inp.get("questions", [])
+        answers = {q["question"]: answer_label for q in questions}
+        return reply({"behavior": "allow", "updatedInput": {"questions": questions, "answers": answers}})
+    return reply({"behavior": "allow", "updatedInput": inp})
+
+
+def acp_choose_option(options: "list[dict]", policy: str) -> "str | None":
+    if policy == "allow":
+        for o in options:
+            if o.get("kind") == "allow_once":
+                return o["optionId"]
+        for o in options:
+            if str(o.get("kind", "")).startswith("allow"):
+                return o["optionId"]
+        return None
+    for o in options:
+        if o.get("kind") == "reject_once":
+            return o["optionId"]
+    for o in options:
+        if str(o.get("kind", "")).startswith("reject"):
+            return o["optionId"]
+    return None
+
+
+def _user_msg_claude(text: str) -> dict:
+    return {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run_claude(proc, q, tee, scn, sandbox, policy, opts, deadline):
+    flags: "set[int]" = set()
+    found: "set[str]" = set()
+    info = {"found_markers": found, "session_id": None, "cost_usd": 0.0, "killed": False}
+    prompts = scn["prompts"]
+    idx = 0
+    done = False
+    interrupted = False
+    if opts.claude_initialize:
+        send(proc, {"type": "control_request", "request_id": "cap-init-1", "request": {"subtype": "initialize"}}, tee)
+    if prompts:
+        send(proc, _user_msg_claude(prompts[0]), tee)
+    if opts.close_stdin_after_send:
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    while True:
+        ev = next_event(q, deadline, IDLE_TIMEOUT_S)
+        if ev is None:
+            flags.add(EXIT_TIMEOUT)
+            break
+        kind, raw = ev
+        if kind != "out":
+            continue
+        if raw is None:
+            if not done and not scn["expect_early"]:
+                flags.add(EXIT_EARLY)
+            break
+        obj = parse_line(raw)
+        if not isinstance(obj, dict):
+            continue
+        marks = markers_claude(obj)
+        found |= marks
+        t = obj.get("type")
+        if t == "system" and obj.get("subtype") == "init":
+            info["session_id"] = obj.get("session_id")
+        if t == "control_request" and obj.get("request", {}).get("subtype") == "can_use_tool":
+            send(proc, claude_permission_reply(obj, policy, scn["answer_label"], scn["allow_tools"], scn["allow_command_prefix"], sandbox), tee)
+        elif t == "control_request":
+            send(proc, {"type": "control_response", "response": {"subtype": "error", "request_id": obj.get("request_id"), "error": "unsupported by capture harness"}}, tee)
+        if scn["interrupt_after_first"] and not interrupted and t in (scn["interrupt_after_first"], "assistant"):
+            send(proc, {"type": "control_request", "request_id": "cap-int-1", "request": {"subtype": "interrupt"}}, tee)
+            interrupted = True
+        if scn["kill_after_first_tool_s"] and not info["killed"] and "assistant:tool_use" in marks:
+            time.sleep(scn["kill_after_first_tool_s"])
+            _kill_group(proc)
+            info["killed"] = True
+            break
+        if t == "result":
+            info["cost_usd"] += float(obj.get("total_cost_usd") or 0)
+            if idx + 1 < len(prompts):
+                idx += 1
+                send(proc, _user_msg_claude(prompts[idx]), tee)
+            else:
+                done = True
+                break
+    return flags, info
+
+
+def run_agy_stream(proc, q, tee, scn, deadline):
+    flags: "set[int]" = set()
+    found: "set[str]" = set()
+    info = {"found_markers": found, "session_id": None, "cost_usd": None, "killed": False}
+    prompts = scn["prompts"]
+    idx = 0
+    done = False
+    for line in scn["raw_input_lines"]:
+        send(proc, line, tee)
+    if prompts:
+        send(proc, {"event": "user", "message": {"content": prompts[0]}}, tee)
+    while True:
+        ev = next_event(q, deadline, IDLE_TIMEOUT_S)
+        if ev is None:
+            flags.add(EXIT_TIMEOUT)
+            break
+        kind, raw = ev
+        if kind != "out":
+            continue
+        if raw is None:
+            # Ohne Prompts (error_bad_input) gilt EOF als Ende. Mit Prompts ist EOF vor result ein früher Abbruch.
+            if prompts and not done and not scn["expect_early"]:
+                flags.add(EXIT_EARLY)
+            break
+        obj = parse_line(raw)
+        if not isinstance(obj, dict):
+            continue
+        marks = markers_agy_stream(obj)
+        found |= marks
+        if obj.get("event") == "init":
+            info["session_id"] = obj.get("conversation_id")
+        if obj.get("event") == "step_update" and obj.get("step_type") == "tool" and scn["kill_after_first_tool_s"] and not info["killed"]:
+            time.sleep(scn["kill_after_first_tool_s"])
+            _kill_group(proc)
+            info["killed"] = True
+            break
+        if obj.get("event") == "result":
+            if idx + 1 < len(prompts):
+                idx += 1
+                send(proc, {"event": "user", "message": {"content": prompts[idx]}}, tee)
+            else:
+                done = True
+                break
+    return flags, info
+
+
+class AcpSession:
+    def __init__(self, proc, q, tee, scn, policy, deadline):
+        self.proc = proc
+        self.q = q
+        self.tee = tee
+        self.scn = scn
+        self.policy = policy
+        self.deadline = deadline
+        self.pending: "dict[int, str]" = {}
+        self.next_id = 1
+        self.found: "set[str]" = set()
+        self.flags: "set[int]" = set()
+        self.interrupted = False
+        self.session_id = None
+
+    def _send(self, obj: dict) -> None:
+        send(self.proc, obj, self.tee, direction="c2a")
+
+    def call(self, method: str, params: dict):
+        rid = self.next_id
+        self.next_id += 1
+        self.pending[rid] = method
+        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        while True:
+            ev = next_event(self.q, self.deadline, IDLE_TIMEOUT_S)
+            if ev is None:
+                return "timeout", None
+            kind, raw = ev
+            if kind != "a2c":
+                continue
+            if raw is None:
+                return "eof", None
+            obj = parse_line(raw)
+            if not isinstance(obj, dict):
+                continue
+            self.found |= markers_acp(obj, self.pending)
+            if "method" in obj:
+                if "id" in obj:
+                    self._answer(obj)
+                else:
+                    self._notify(obj)
+                continue
+            if obj.get("id") == rid:
+                if "error" in obj:
+                    return "error", obj["error"]
+                return "result", obj.get("result")
+
+    def _answer(self, req: dict) -> None:
+        if req["method"] == "session/request_permission":
+            options = (req.get("params") or {}).get("options", [])
+            oid = acp_choose_option(options, self.policy)
+            if oid is None:
+                result = {"outcome": {"outcome": "cancelled"}}
+            else:
+                result = {"outcome": {"outcome": "selected", "optionId": oid}}
+            self._send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+        else:
+            self._send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}})
+
+    def _notify(self, note: dict) -> None:
+        if note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted:
+            self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
+            self.interrupted = True
+
+    def check(self, kind: str, expect_early: bool) -> bool:
+        if kind == "timeout":
+            self.flags.add(EXIT_TIMEOUT)
+        elif kind == "eof" and not expect_early:
+            self.flags.add(EXIT_EARLY)
+        elif kind == "error":
+            self.flags.add(EXIT_EARLY)
+        return kind == "result"
+
+
+def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
+    s = AcpSession(proc, q, tee, scn, policy, deadline)
+    early = scn["expect_early"]
+    kind, res = s.call("initialize", {
+        "protocolVersion": 1,
+        "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
+        "clientInfo": {"name": "s0-capture", "title": "S0 Capture", "version": "0.1"},
+    })
+    if not s.check(kind, early):
+        return s.flags, _acp_info(s)
+    caps = (res or {}).get("agentCapabilities") or {}
+    if scn["resume_of"]:
+        if caps.get("loadSession"):
+            method = "session/load"
+        elif (caps.get("sessionCapabilities") or {}).get("resume"):
+            method = "session/resume"
+        else:
+            tee.write("meta", {"resume_unsupported": True})
+            s.flags.add(EXIT_MARKER_MISSING)
+            return s.flags, _acp_info(s)
+        kind, res = s.call(method, {"sessionId": resume_id, "cwd": sandbox, "mcpServers": []})
+        s.session_id = resume_id
+    else:
+        kind, res = s.call("session/new", {"cwd": sandbox, "mcpServers": []})
+        if kind == "error" and "auth" in json.dumps(res).lower():
+            tee.write("meta", {"auth_required": True})
+            s.flags.add(EXIT_EARLY)
+            return s.flags, _acp_info(s)
+        if not s.check(kind, early):
+            return s.flags, _acp_info(s)
+        s.session_id = (res or {}).get("sessionId")
+    if not s.check(kind, early):
+        return s.flags, _acp_info(s)
+    for text in scn["prompts"]:
+        kind, _ = s.call("session/prompt", {"sessionId": s.session_id, "prompt": [{"type": "text", "text": text}]})
+        if kind == "timeout":
+            s.flags.add(EXIT_TIMEOUT)
+        if kind != "result":
+            break
+    return s.flags, _acp_info(s)
+
+
+def _acp_info(s: AcpSession) -> dict:
+    return {"found_markers": s.found, "session_id": s.session_id, "cost_usd": None, "killed": False}
+
+
+def _snap():
+    res = subprocess.run(["git", "-C", REPO_ROOT, "status", "--porcelain=v1", "-uall"], capture_output=True, text=True)
+    porcelain = res.stdout
+    hashes = {}
+    for line in porcelain.splitlines():
+        path = line[3:]
+        full = os.path.join(REPO_ROOT, path)
+        if os.path.isfile(full):
+            with open(full, "rb") as f:
+                hashes[path] = hashlib.sha256(f.read()).hexdigest()
+    return porcelain, hashes
+
+
+def _changed_paths(before, after) -> "list[str]":
+    lines = set(before[0].splitlines()) ^ set(after[0].splitlines())
+    keys = {k for k in set(before[1]) | set(after[1]) if before[1].get(k) != after[1].get(k)}
+    return sorted(lines | keys)
+
+
+def _version(binary: str) -> str:
+    try:
+        res = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
+        return res.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _init_line() -> dict:
+    return {"type": "control_request", "request_id": "cap-init-1", "request": {"subtype": "initialize"}}
+
+
+def _read_resume_id(raw_dir: str, provider: str) -> "str | None":
+    path = os.path.join(raw_dir, provider, "last_session_id.txt")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip()
+
+
 def main(argv: "list[str] | None" = None) -> int:
     args = _parse_args(argv if argv is not None else sys.argv[1:])
     if args.tag is not None and not NAME_RE.fullmatch(args.tag):
         return EXIT_GUARD
     if args.provider == "selftest":
         return run_selftest(args)
-    scn: dict = {}  # Szenario-Laden folgt in Task 4.
-    cfg = dict(DEFAULT_CONFIG)
+    scn = load_scenarios().get(args.scenario)
+    if scn is None or args.provider not in scn["providers"]:
+        return EXIT_GUARD
+    cfg = load_config()
+    provider = args.provider
+    policy = args.policy or scn["policy"]
+    stamm = _stamm(args.scenario, args.tag)
     resume_id = None
-    argv_out = build_argv(args.provider, scn, args.model, cfg, args.extra_args, resume_id, real_config=args.real_config)
+    if scn["resume_of"]:
+        resume_id = _read_resume_id(args.raw_dir, provider)
+        if not resume_id:
+            print(f"resume: {os.path.join(args.raw_dir, provider, 'last_session_id.txt')} fehlt", file=sys.stderr)
+            return EXIT_GUARD
+    argv_out = build_argv(provider, scn, args.model, cfg, args.extra_args, resume_id, real_config=args.real_config)
+    first_lines = [_init_line()] if (provider == "claude" and args.claude_initialize) else []
     if args.dry_run:
-        print(json.dumps({"argv": argv_out, "first_lines": []}))
+        print(json.dumps({"argv": argv_out, "first_lines": first_lines}))
         return EXIT_OK
-    return EXIT_GUARD
+
+    flags: "set[int]" = set()
+    sandbox_name = scn["resume_of"] or stamm
+    sandbox = prepare_sandbox(sandbox_name, scn["seed"], reuse=bool(scn["resume_of"]))
+    snap_before = _snap()
+    version = _version(argv_out[0])
+    t0 = time.monotonic()
+    tee = Tee(os.path.join(args.raw_dir, provider, f"{stamm}.ndjson"), t0)
+    env = build_env()
+    scn_hash = hashlib.sha256(json.dumps(scn, sort_keys=True).encode("utf-8")).hexdigest()
+    tee.write("meta", {
+        "argv": argv_out,
+        "cwd": "<SANDBOX>/" + sandbox_name,
+        "policy": policy,
+        "env_keys": sorted(env),
+        "versions": {provider: version},
+        "scenario_hash": scn_hash,
+    })
+    acp = provider == "agy-acp"
+    proc = spawn(argv_out, sandbox, env)
+    q: queue.Queue = queue.Queue()
+    readers = start_readers(proc, q, tee, out_dir="a2c" if acp else "out")
+    deadline = time.monotonic() + args.timeout
+    if provider == "claude":
+        run_flags, info = run_claude(proc, q, tee, scn, sandbox, policy, args, deadline)
+    elif provider == "agy-stream":
+        run_flags, info = run_agy_stream(proc, q, tee, scn, deadline)
+    else:
+        run_flags, info = run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline)
+    flags |= run_flags
+    term = terminate(proc, already_killed=info["killed"])
+    for t in readers:
+        t.join(2)
+    _close_pipes(proc)
+
+    snap_after = _snap()
+    if snap_before != snap_after:
+        tee.write("meta", {"repo_dirty": _changed_paths(snap_before, snap_after)})
+        flags.add(EXIT_REPO_DIRTY)
+    found = info["found_markers"]
+    missing = set(scn["expect"][provider]) - found
+    if missing:
+        flags.add(EXIT_MARKER_MISSING)
+    tee.write("meta", {
+        "terminate": term,
+        "duration_ms": int((time.monotonic() - t0) * 1000),
+        "found_markers": sorted(found),
+        "missing_markers": sorted(missing),
+        "cost_usd": info["cost_usd"],
+        "session_id": info["session_id"],
+        "script_exit": pick_exit(flags),
+    })
+    tee.close()
+    if args.scenario == "resume_1" and info["session_id"]:
+        with open(os.path.join(args.raw_dir, provider, "last_session_id.txt"), "w", encoding="utf-8") as f:
+            f.write(str(info["session_id"]))
+    return pick_exit(flags)
 
 
 if __name__ == "__main__":

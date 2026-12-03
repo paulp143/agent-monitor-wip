@@ -1,1 +1,11 @@
 # agent-monitor-wip
+
+> [!WARNING]
+> **Early stage – not intended for download or use.**
+> This project is only a beginning: there is no finished app, no releases and no installation guide. The code exists for ongoing development, may change fundamentally at any time and is not suitable for production use. Please do not download, build or run it expecting a working program.
+
+The goal is a native macOS app that launches and monitors Claude Code and Antigravity agents.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

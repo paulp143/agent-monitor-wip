@@ -3,9 +3,11 @@
 Aufruf: python3 -I fake_cli.py MODUS [ARG]
 
 - Selbsttest: echo, hang, crash
-- agy acp: acp_happy, acp_permission, acp_prompt_error, acp_crash, acp_malformed, acp_auth, acp_kill
+- agy acp: acp_happy, acp_permission, acp_prompt_error, acp_crash, acp_malformed, acp_auth, acp_kill,
+  acp_hang (antwortet auf session/prompt nicht), acp_noload (initialize ohne loadSession),
+  acp_bad_notify (kaputte session/update-Notifications), acp_string_id (Antworten mit String-IDs)
   (ARG bei acp_permission und acp_kill ist der Befehl, Standard "touch allowed.txt")
-- agy stream: agy_stream_happy, agy_stream_kill
+- agy stream: agy_stream_happy, agy_stream_kill (Nicht-JSON-Eingabe: ERROR-Result, Exit 1)
 
 Auf EOF von stdin wird mit Exit 0 beendet.
 """
@@ -111,6 +113,8 @@ def acp_prompt(mode, cmd, rid):
     elif mode == "acp_kill":
         tool_call_update(cmd)
         time.sleep(600)
+    elif mode == "acp_hang":
+        time.sleep(600)
     return True
 
 
@@ -127,7 +131,8 @@ def acp_main(mode, extra):
         if method is None or rid is None:
             continue  # Antworten und Notifications (z. B. session/cancel) bleiben unbeantwortet
         if method == "initialize":
-            reply(rid, {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}})
+            caps = {} if mode == "acp_noload" else {"loadSession": True}
+            reply(rid, {"protocolVersion": 1, "agentCapabilities": caps})
         elif method == "session/new":
             if mode == "acp_auth":
                 reply(rid, error={"code": -32000, "message": "Authentication required"})
@@ -152,8 +157,8 @@ def agy_stream_main(mode):
         try:
             json.loads(line)
         except ValueError:
-            print("invalid input", file=sys.stderr, flush=True)
-            return 2
+            emit({"event": "result", "result": {"status": "ERROR", "error": {"message": "invalid input"}}})
+            return 1  # agy-Doku: bad input -> ERROR result, Exit 1
         if first:
             emit({"event": "init", "conversation_id": "c-1", "init": {"cwd": "."}})
             first = False

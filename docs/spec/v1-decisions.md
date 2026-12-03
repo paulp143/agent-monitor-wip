@@ -42,3 +42,8 @@ Beim Beenden stoppt die App alle Agents sauber. Beim nächsten Start erscheinen 
 - Keine externen Abhängigkeiten.
 - Keine App Sandbox, weil sie das Starten der CLIs verhindert.
 - Lokal signiert, keine Verteilung über den App Store.
+
+## D9: Todos (2026-12-03)
+Die Chat-Ansicht zeigt Todos einklappbar an, sofern die jeweilige CLI sie strukturiert liefert, z. B. als ACP-`plan`-Update bei agy.
+Claude Code 2.1.318 hat im `-p`/stream-json-Modus kein Todo-Tool; Beleg in `tasks/s0-findings.md`.
+Bei Claude bleibt der Todo-Bereich daher leer, bis es eine Quelle gibt.

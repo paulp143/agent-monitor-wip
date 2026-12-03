@@ -1,8 +1,15 @@
 # Mitschnitt-Gerüst (S0)
 
 Zeichnet die Schnittstellen von Claude Code (`claude -p`, stream-json) und agy (stream-json und acp) auf.
-Die Läufe starten **nur** in der Sandbox `/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-sandbox`, nie im Repo.
-Rohdaten landen in `/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-raw/` und werden nie committet.
+Die Läufe starten **nur** in der Sandbox `$S0_SANDBOX_ROOT`, nie im Repo.
+Rohdaten landen in `$S0_RAW_ROOT/` und werden nie committet.
+Unless set, the defaults are `<Temp>/agent-monitor-whip/s0-sandbox` and `<Temp>/agent-monitor-whip/s0-raw`.
+`<Temp>` is `tempfile.gettempdir()`, on macOS a folder below `/var/folders/`.
+To print the effective values (from the repository root):
+
+```bash
+python3 -I -c 'import sys; sys.path.insert(0, "scripts/capture"); import capture; print(capture.SANDBOX_ROOT); print(capture.RAW_ROOT)'
+```
 Die Bereinigung dazu macht `redact.py`.
 
 ## Befehle
@@ -10,13 +17,13 @@ Die Bereinigung dazu macht `redact.py`.
 Selbsttest (ohne echte CLI, nur Standardbibliothek):
 
 ```bash
-cd /Users/x/projects/agent-monitor-wip && python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v
+cd "$(git rev-parse --show-toplevel)" && python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v
 ```
 
 Trockenlauf (zeigt die argv, startet nichts):
 
 ```bash
-cd /Users/x/projects/agent-monitor-wip && python3 -I scripts/capture/capture.py --provider claude --scenario permission_allow --dry-run
+cd "$(git rev-parse --show-toplevel)" && python3 -I scripts/capture/capture.py --provider claude --scenario permission_allow --dry-run
 ```
 
 Alle Szenarien eines Providers (echte CLI, kostet Subscription-Kontingent):

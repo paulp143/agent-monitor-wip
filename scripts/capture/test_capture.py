@@ -135,6 +135,17 @@ class FakeCliTests(unittest.TestCase):
             self.assertGreater(first_cancel, new_resp)
             self.assertEqual(flags, set())
 
+    def test_acp_bad_notify_survives(self):
+        flags, _, recs, _, _ = run_fake("agy-acp", "acp_bad_notify", "text")
+        self.assertEqual(flags, set())
+        self.assertTrue(any(r["dir"] == "meta" and "acp_notify_error" in r["line"] for r in recs))
+
+    def test_acp_string_ids(self):
+        flags, info, _, _, _ = run_fake("agy-acp", "acp_string_id", "text")
+        self.assertEqual(flags, set())
+        self.assertEqual(info["session_id"], "s-1")
+        self.assertTrue(set(capture.load_scenarios()["text"]["expect"]["agy-acp"]) <= info["found_markers"])
+
     def test_agy_stream_paths(self):
         with self.subTest("happy"):
             flags, info, _, _, _ = run_fake("agy-stream", "agy_stream_happy", "text")
@@ -442,6 +453,10 @@ class ProviderTests(unittest.TestCase):
 
     def test_markers_acp_error(self):
         self.assertEqual(capture.markers_acp({"id": 1, "error": {}}, {1: "session/prompt"}), {"error:session/prompt"})
+
+    def test_markers_acp_string_id_and_unhashable_id(self):
+        self.assertEqual(capture.markers_acp({"id": "1", "result": {}}, {1: "initialize", "1": "initialize"}), {"response:initialize"})
+        self.assertEqual(capture.markers_acp({"id": [1], "result": {}}, {1: "initialize"}), set())
 
     def test_markers_acp_method_wins(self):
         self.assertEqual(capture.markers_acp({"id": 1, "method": "session/update"}, {1: "initialize"}), {"session/update"})

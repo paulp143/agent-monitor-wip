@@ -36,8 +36,11 @@ def read_req():
             continue
 
 
+STRING_IDS = False  # acp_string_id: jede Antwort trägt die ID als String
+
+
 def reply(req_id, result=None, error=None):
-    msg = {"jsonrpc": "2.0", "id": req_id}
+    msg = {"jsonrpc": "2.0", "id": str(req_id) if STRING_IDS else req_id}
     if error is not None:
         msg["error"] = error
     else:
@@ -73,7 +76,12 @@ def wait_permission_answer():
 
 
 def acp_prompt(mode, cmd, rid):
-    if mode == "acp_happy":
+    if mode == "acp_bad_notify":
+        # Kaputte Notifications: params ist eine Liste, update ist ein String.
+        emit({"jsonrpc": "2.0", "method": "session/update", "params": [1]})
+        emit({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s-1", "update": "x"}})
+        reply(rid, {"stopReason": "end_turn"})
+    elif mode in ("acp_happy", "acp_string_id"):
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})
         update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})
         reply(rid, {"stopReason": "end_turn"})
@@ -107,6 +115,8 @@ def acp_prompt(mode, cmd, rid):
 
 
 def acp_main(mode, extra):
+    global STRING_IDS
+    STRING_IDS = mode == "acp_string_id"
     cmd = extra[0] if extra else "touch allowed.txt"
     while True:
         req = read_req()

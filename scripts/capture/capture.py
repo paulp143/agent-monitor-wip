@@ -393,10 +393,12 @@ def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
         return set()
     if "method" in obj:
         return {obj["method"]}
-    if obj.get("id") in pending:
+    rid = obj.get("id")
+    if isinstance(rid, (int, str)) and (rid in pending or str(rid) in pending):
+        method = pending[rid] if rid in pending else pending[str(rid)]
         if "error" in obj:
-            return {"error:" + pending[obj["id"]]}
-        return {"response:" + pending[obj["id"]]}
+            return {"error:" + method}
+        return {"response:" + method}
     return set()
 
 
@@ -570,7 +572,7 @@ def _user_msg_claude(text: str) -> dict:
 def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
 
 
@@ -711,6 +713,7 @@ class AcpSession:
         rid = self.next_id
         self.next_id += 1
         self.pending[rid] = method
+        self.pending[str(rid)] = method  # CLI darf IDs als String zurückgeben
         self.prompt_pending = method == "session/prompt"
         try:
             self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
@@ -739,7 +742,7 @@ class AcpSession:
                 else:
                     self._notify(obj)
                 continue
-            if obj.get("id") == rid:
+            if str(obj.get("id")) == str(rid):
                 if "error" in obj:
                     return "error", obj["error"]
                 return "result", obj.get("result")
@@ -778,19 +781,23 @@ class AcpSession:
                 self._send({"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32603, "message": "Internal error"}})
 
     def _notify(self, note: dict) -> None:
-        update = (note.get("params") or {}).get("update") or {}
-        if note["method"] == "session/update" and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
-            fields = {k: v for k, v in update.items() if k != "sessionUpdate"}
-            self.tool_calls.setdefault(update.get("toolCallId"), {}).update(fields)
-        if (note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted
-                and self.session_id and self.prompt_pending
-                and update.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk")):
-            self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
-            self.interrupted = True
-        if note["method"] == "session/update" and update.get("sessionUpdate") == "tool_call" and self.scn["kill_after_first_tool_s"] and not self.killed:
-            time.sleep(self.scn["kill_after_first_tool_s"])
-            _kill_group(self.proc)
-            self.killed = True
+        try:
+            update = (note.get("params") or {}).get("update") or {}
+            if (note["method"] == "session/update" and update.get("sessionUpdate") in ("tool_call", "tool_call_update")
+                    and isinstance(update.get("toolCallId"), str)):
+                fields = {k: v for k, v in update.items() if k != "sessionUpdate"}
+                self.tool_calls.setdefault(update["toolCallId"], {}).update(fields)
+            if (note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted
+                    and self.session_id and self.prompt_pending
+                    and update.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk")):
+                self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
+                self.interrupted = True
+            if note["method"] == "session/update" and update.get("sessionUpdate") == "tool_call" and self.scn["kill_after_first_tool_s"] and not self.killed:
+                time.sleep(self.scn["kill_after_first_tool_s"])
+                _kill_group(self.proc)
+                self.killed = True
+        except Exception as e:  # kaputte Notification der CLI darf den Harness nicht abbrechen
+            self.tee.write("meta", {"acp_notify_error": type(e).__name__})
 
     def check(self, kind: str, expect_early: bool) -> bool:
         if kind == "timeout":
@@ -957,8 +964,10 @@ def main(argv: "list[str] | None" = None) -> int:
         flags.add(EXIT_HARNESS_ERROR)
         info = {"found_markers": set(), "session_id": None, "cost_usd": None, "killed": False}
     finally:
-        term = terminate(proc, already_killed=info["killed"])
-        _finish(proc, readers)
+        try:
+            term = terminate(proc, already_killed=info["killed"])
+        finally:
+            _finish(proc, readers)
 
     snap_after = _snap()
     if snap_before != snap_after:

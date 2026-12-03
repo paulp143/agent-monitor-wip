@@ -2,71 +2,138 @@
 
 Schreibt nur dann nach --out, wenn die Prüfung auf Restspuren keinen Treffer hat.
 Bei einem Treffer bleibt --out unberührt und das Programm endet mit 1.
+Die Deny-Datei ist Pflicht (Ausnahme: --no-deny-file).
 """
 import argparse
 import getpass
 import json
 import os
+import pathlib
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 
-SECRET_KEY_RE = re.compile(r"(?i)^(authorization|cookie|password|secret|client_secret|api[_-]?key|x-api-key|(access|refresh|id|auth|bearer)_?token)$")
+REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+SECRET_KEY_RE = re.compile(
+    r"(?i)^(authorization|cookies?|password|secret|client_secret|credentials?|private_key|session_?key"
+    r"|api[_-]?key|x-api-key|x-goog-api-key|token|(access|refresh|id|auth|bearer|session|oauth)_?token)$"
+)
+# Werte unter diesen Schlüsseln werden strukturerhalten durch "<DROPPED>" ersetzt (Metadaten der CLI).
+DROP_KEYS = {"account", "memory_paths", "messaging_socket_path", "pid", "plugins", "skills", "slash_commands",
+             "agents", "credential_expires_at", "signature", "apiKeySource", "orgId", "organization",
+             "organization_id"}
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_ID_RE = re.compile(r"\b(req|msg|toolu)_[A-Za-z0-9]{10,}\b")
+_ID_PREFIX = {"req": "REQ", "msg": "MSG", "toolu": "TOOLU"}
+_TOKEN_PATTERNS = (
+    r"sk-ant-[\w-]+",
+    r"ya29\.[\w.-]+",
+    r"AIza[\w-]{20,}",
+    r"Bearer\s+[\w.-]+",
+    r"eyJ[\w-]+\.[\w-]+\.[\w-]+",
+    r"gh[pousr]_[A-Za-z0-9]{20,}",
+    r"github_pat_[A-Za-z0-9_]+",
+    r"AKIA[0-9A-Z]{16}",
+    r"xox[bp]-[\w-]+",
+    r"1//0[\w-]+",
+)
+_TOKEN_RES = [re.compile(p) for p in _TOKEN_PATTERNS]
 LEAK_PATTERNS: list[str] = [
     r"/Users/",
+    r"-Users-",
+    r"(?i)%2FUsers%2F",
     r"(?:/private)?/var/folders/",
     r"/tmp/claude-\d+",
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
     r"sk-ant-",
     r"ya29\.",
     r"AIza[0-9A-Za-z_-]{20,}",
+    *_TOKEN_PATTERNS,
+    r"\b(req|msg)_[A-Za-z0-9]{10,}",
 ]
 DENY_FILE_DEFAULT = os.path.expanduser("~/.config/agent-monitor-whip/redact-deny.txt")
 
 _SANDBOX_RE = re.compile(r"(?:/private)?/tmp/claude-NNN/s/000000000000/scratchpad/s0-sandbox(?:/[^/\s\"']+)?")
 _TMP_RE = re.compile(r"(?:/private)?/tmp/claude-\d+/[^\s\"']*")
 _VAR_FOLDERS_RE = re.compile(r"(?:/private)?/var/folders/[^\s\"']*")
+_DASH_TMP_RE = re.compile(r"-private-tmp-claude-\d+[A-Za-z0-9._-]*")
+_DASH_USERS_RE = re.compile(r"-Users-[A-Za-z0-9._-]+")
+_PCT_USERS_RE = re.compile(r"(?i)%2FUsers%2F[^%\s\"']+")
 _USERS_RE = re.compile(r"/Users/[^/\s\"']+")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_TOKEN_RES = [re.compile(p) for p in (r"sk-ant-[\w-]+", r"ya29\.[\w.-]+", r"AIza[\w-]{20,}", r"Bearer\s+[\w.-]+")]
+
+
+def _literal_re(lit: str) -> "re.Pattern":
+    """Ab 5 Zeichen als Teilstring, kürzere Literale nur als ganzes Wort (ohne Buchstaben/Ziffern am Rand)."""
+    if len(lit) >= 5:
+        return re.compile("(?i)" + re.escape(lit))
+    return re.compile(r"(?i)(?<![A-Za-z0-9])" + re.escape(lit) + r"(?![A-Za-z0-9])")
 
 
 class Redactor:
     def __init__(self, home: str, extra_literals: "list[str]", uuid_map: "dict[str, str] | None" = None):
         self.home = home
         self.literals = sorted(extra_literals, key=len, reverse=True)
+        self._literal_res = [_literal_re(lit) for lit in self.literals]
         self.uuid_map = uuid_map if uuid_map is not None else {}
 
-    def _uuid(self, m: "re.Match") -> str:
-        u = m.group(0).lower()
-        if u not in self.uuid_map:
-            self.uuid_map[u] = f"<UUID-{len(self.uuid_map) + 1}>"
-        return self.uuid_map[u]
+    def _pseudo(self, key: str, prefix: str) -> str:
+        """Stabile Platzhalter je Schlüssel. Der Zähler läuft pro Präfix."""
+        if key not in self.uuid_map:
+            n = sum(1 for v in self.uuid_map.values() if v.startswith(f"<{prefix}-")) + 1
+            self.uuid_map[key] = f"<{prefix}-{n}>"
+        return self.uuid_map[key]
 
     def redact_str(self, s: str) -> str:
         s = _SANDBOX_RE.sub("<SANDBOX>", s)
         s = _TMP_RE.sub("<TMP>", s)
         s = _VAR_FOLDERS_RE.sub("<TMP>", s)
+        s = _DASH_TMP_RE.sub("<TMP>", s)
+        s = _DASH_USERS_RE.sub("<HOME-DASHED>", s)
+        s = _PCT_USERS_RE.sub("<HOME>", s)
         if self.home:
-            s = s.replace(self.home, "<HOME>")
+            s = re.sub(re.escape(self.home) + r"(?![A-Za-z0-9_.-])", "<HOME>", s)
         s = _USERS_RE.sub("<HOME>", s)
         s = _EMAIL_RE.sub("<EMAIL>", s)
         for rx in _TOKEN_RES:
             s = rx.sub("<TOKEN>", s)
-        for lit in self.literals:
-            s = re.sub(r"(?i)\b" + re.escape(lit) + r"\b", "<PRIVATE>", s)
-        s = UUID_RE.sub(lambda m: self._uuid(m), s)
+        for rx in self._literal_res:
+            s = rx.sub("<PRIVATE>", s)
+        s = UUID_RE.sub(lambda m: self._pseudo(m.group(0).lower(), "UUID"), s)
+        s = _ID_RE.sub(lambda m: self._pseudo(m.group(0), _ID_PREFIX[m.group(1)]), s)
         return s
+
+    @staticmethod
+    def _unique_key(out: dict, key: str) -> str:
+        if key not in out:
+            return key
+        i = 2
+        while f"{key}#{i}" in out:
+            i += 1
+        return f"{key}#{i}"
+
+    def _drop_shape(self, o):
+        """Struktur bleibt: dict behält Schlüssel, list behält ein Beispielelement, Skalare werden ersetzt."""
+        if isinstance(o, dict):
+            out: dict = {}
+            for k, v in o.items():
+                out[self._unique_key(out, self.redact_str(k))] = self._drop_shape(v)
+            return out
+        if isinstance(o, list):
+            return [self._drop_shape(o[0])] if o else []
+        return "<DROPPED>"
 
     def redact_obj(self, o):
         if isinstance(o, dict):
             out = {}
             for k, v in o.items():
-                new_k = self.redact_str(k)
-                if SECRET_KEY_RE.match(k):
+                new_k = self._unique_key(out, self.redact_str(k))
+                if k in DROP_KEYS:
+                    out[new_k] = self._drop_shape(v)
+                elif SECRET_KEY_RE.match(k):
                     out[new_k] = "<REDACTED>"
                 else:
                     out[new_k] = self.redact_obj(v)
@@ -91,10 +158,24 @@ def load_deny_file(path: "str | None") -> "list[str]":
     return out
 
 
+def _command_output(argv: "list[str]") -> str:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def default_literals(deny: "list[str]") -> "list[str]":
     user = getpass.getuser()
     host = socket.gethostname()
-    candidates = [user, host, host.split(".")[0]] + list(deny)
+    candidates = [
+        user,
+        host,
+        host.split(".")[0],
+        _command_output(["git", "config", "user.name"]),
+        _command_output(["git", "config", "user.email"]),
+        _command_output(["scutil", "--get", "ComputerName"]),
+    ] + list(deny)
     out: list[str] = []
     for c in candidates:
         if c and len(c) >= 3 and c not in out:
@@ -108,7 +189,7 @@ def find_leaks(text: str, literals: "list[str]") -> "list[str]":
         for m in re.finditer(pat, text):
             found.append(_describe(pat, text, m))
     for lit in literals:
-        for m in re.finditer(r"(?i)\b" + re.escape(lit) + r"\b", text):
+        for m in _literal_re(lit).finditer(text):
             found.append(_describe(lit, text, m))
     return found
 
@@ -131,47 +212,66 @@ def redact_file(src: str, dst: str, r: Redactor) -> None:
             fout.write(json.dumps(r.redact_obj(obj), ensure_ascii=False) + "\n")
 
 
+def _inside_repo(path: str) -> bool:
+    real = os.path.realpath(path)
+    repo = os.path.realpath(REPO_ROOT)
+    return real == repo or real.startswith(repo + os.sep)
+
+
 def main(argv: "list[str] | None" = None) -> int:
     p = argparse.ArgumentParser(description="Bereinigt Roh-Mitschnitte fail-closed")
     p.add_argument("--in", dest="in_dir", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--map-file")
     p.add_argument("--deny-file", default=DENY_FILE_DEFAULT)
+    p.add_argument("--no-deny-file", action="store_true")
     args = p.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.map_file and _inside_repo(args.map_file):
+        print("map file must not lie inside the repo", file=sys.stderr)
+        return 2
+    names = sorted(n for n in os.listdir(args.in_dir) if n.endswith((".ndjson", ".jsonl")))
+    for name in names:
+        if "__" in name:
+            print(f"probe file not allowed as fixture: {name}", file=sys.stderr)
+            return 1
+    deny = [] if args.no_deny_file else load_deny_file(args.deny_file)
+    if not args.no_deny_file and not deny:
+        print("deny file missing or empty", file=sys.stderr)
+        return 1
 
     uuid_map: dict[str, str] = {}
     if args.map_file and os.path.exists(args.map_file):
         with open(args.map_file, encoding="utf-8") as f:
             uuid_map = json.load(f)
-    deny = load_deny_file(args.deny_file)
     literals = default_literals(deny)
     r = Redactor(os.path.expanduser("~"), literals, uuid_map)
 
-    names = sorted(n for n in os.listdir(args.in_dir) if n.endswith((".ndjson", ".jsonl")))
     tmp = tempfile.mkdtemp()
-    for name in names:
-        redact_file(os.path.join(args.in_dir, name), os.path.join(tmp, name), r)
+    try:
+        for name in names:
+            redact_file(os.path.join(args.in_dir, name), os.path.join(tmp, name), r)
 
-    leaks = []
-    for name in names:
-        with open(os.path.join(tmp, name), encoding="utf-8") as f:
-            text = f.read()
-        for hit in find_leaks(text, literals):
-            leaks.append((name, hit))
-    if leaks:
-        for name, hit in leaks:
-            print(f"LEAK {name}: {hit}", file=sys.stderr)
+        leaks = []
+        for name in names:
+            with open(os.path.join(tmp, name), encoding="utf-8") as f:
+                text = f.read()
+            for hit in find_leaks(text, literals):
+                leaks.append((name, hit))
+        if leaks:
+            for name, hit in leaks:
+                print(f"LEAK {name}: {hit}", file=sys.stderr)
+            return 1
+
+        os.makedirs(args.out, exist_ok=True)
+        for name in names:
+            shutil.move(os.path.join(tmp, name), os.path.join(args.out, name))
+        if args.map_file:
+            with open(args.map_file, "w", encoding="utf-8") as f:
+                json.dump(uuid_map, f, ensure_ascii=False, indent=2)
+        return 0
+    finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        return 1
-
-    os.makedirs(args.out, exist_ok=True)
-    for name in names:
-        shutil.move(os.path.join(tmp, name), os.path.join(args.out, name))
-    shutil.rmtree(tmp, ignore_errors=True)
-    if args.map_file:
-        with open(args.map_file, "w", encoding="utf-8") as f:
-            json.dump(uuid_map, f, ensure_ascii=False, indent=2)
-    return 0
 
 
 if __name__ == "__main__":

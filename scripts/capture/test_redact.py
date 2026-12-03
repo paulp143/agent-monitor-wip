@@ -67,7 +67,7 @@ class RedactTests(unittest.TestCase):
         out = self.tmp + "/out"
         self._write(src, "a.ndjson", json.dumps({"p": "/Users/x"}) + "\n")
         with mock.patch.object(Redactor, "redact_str", lambda self, s: s), mock.patch("sys.stderr", new=io.StringIO()):
-            rc = redact.main(["--in", src, "--out", out])
+            rc = redact.main(["--in", src, "--out", out, "--no-deny-file"])
         self.assertEqual(rc, 1)
         self.assertTrue(not os.path.exists(out) or os.listdir(out) == [])
 
@@ -79,12 +79,112 @@ class RedactTests(unittest.TestCase):
             src = os.path.join(self.tmp, run + "_in")
             out = os.path.join(self.tmp, run + "_out")
             self._write(src, "a.ndjson", json.dumps({"id": uuid}) + "\n")
-            rc = redact.main(["--in", src, "--out", out, "--map-file", mapfile, "--deny-file", os.path.join(self.tmp, "none.txt")])
+            rc = redact.main(["--in", src, "--out", out, "--map-file", mapfile, "--no-deny-file"])
             self.assertEqual(rc, 0)
             with open(os.path.join(out, "a.ndjson"), encoding="utf-8") as f:
                 results.append(json.loads(f.readline())["id"])
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0], "<UUID-1>")
+
+    def test_drop_keys(self):
+        r = Redactor("/Users/x", [])
+        out = r.redact_obj({"account": {"a": 1}, "plugins": [{"name": "a", "source": "b"}],
+                            "signature": "xyz", "rate_limit_info": {"x": 1}, "empty": [], "skills": []})
+        self.assertEqual(out["account"], {"a": "<DROPPED>"})
+        self.assertEqual(out["plugins"], [{"name": "<DROPPED>", "source": "<DROPPED>"}])
+        self.assertEqual(out["signature"], "<DROPPED>")
+        self.assertEqual(out["rate_limit_info"], {"x": 1})
+        self.assertEqual(out["skills"], [])
+
+    def test_secret_keys_extended(self):
+        r = Redactor("/Users/x", [])
+        keys = ("token", "session_token", "private_key", "x-goog-api-key", "accessToken")
+        out = r.redact_obj({k: "v" for k in keys})
+        self.assertEqual(set(out.values()), {"<REDACTED>"})
+        self.assertEqual(r.redact_obj({"input_tokens": 5}), {"input_tokens": 5})
+
+    def test_literal_adjacent_chars(self):
+        self.assertEqual(Redactor("/Users/x", ["abcdefg"]).redact_str("x_abcdefg1"), "x_<PRIVATE>1")
+        self.assertEqual(Redactor("/Users/x", ["abc"]).redact_str("abcx"), "abcx")
+        self.assertEqual(Redactor("/Users/x", ["abc"]).redact_str("x-abc-y"), "x-<PRIVATE>-y")
+
+    def test_home_prefix_boundary(self):
+        out = Redactor("/Users/ab", []).redact_str("/Users/abc/x")
+        self.assertNotIn("<HOME>c", out)
+        self.assertEqual(out, "<HOME>/x")
+
+    def test_dashed_and_percent_paths(self):
+        out = Redactor("/Users/x", []).redact_str(
+            "-Users-paul-projects-x and -private-tmp-claude-NNN-s-abc and %2FUsers%2Fpaul%2Fdoc")
+        self.assertNotIn("paul", out)
+        self.assertIn("<HOME-DASHED>", out)
+        self.assertIn("<TMP>", out)
+        self.assertNotIn("%2FUsers%2F", out)
+        self.assertEqual(redact.find_leaks(out, []), [])
+
+    def test_new_token_patterns(self):
+        r = Redactor("/Users/x", [])
+        src = f"eyJhbGciOi.eyJzdWIiOi.SflKxwRJSM ghp_{'a' * 36} AKIA{'A' * 16} github_pat_11ABC_xyz"
+        out = r.redact_str(src)
+        for fragment in ("eyJ", "ghp_", "AKIA", "github_pat_"):
+            self.assertNotIn(fragment, out)
+        self.assertEqual(redact.find_leaks(out, []), [])
+
+    def test_id_pseudonyms_stable(self):
+        m = {}
+        r = Redactor("/Users/x", [], uuid_map=m)
+        self.assertEqual(r.redact_str("req_abcdefghijk1 msg_abcdefghijk2 toolu_abcdefghijk3"),
+                         "<REQ-1> <MSG-1> <TOOLU-1>")
+        self.assertEqual(r.redact_str("again req_abcdefghijk1 and req_zzzzzzzzzzz9"),
+                         "again <REQ-1> and <REQ-2>")
+
+    def test_key_collision_suffix(self):
+        out = Redactor("/Users/x", []).redact_obj({"a@b.de": 1, "c@d.de": 2})
+        self.assertEqual(out, {"<EMAIL>": 1, "<EMAIL>#2": 2})
+
+    def test_deny_file_required(self):
+        src = os.path.join(self.tmp, "in")
+        out = os.path.join(self.tmp, "out")
+        self._write(src, "a.ndjson", json.dumps({"p": "x"}) + "\n")
+        missing = os.path.join(self.tmp, "none.txt")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", new=err):
+            rc = redact.main(["--in", src, "--out", out, "--deny-file", missing])
+        self.assertEqual(rc, 1)
+        self.assertIn("deny file missing or empty", err.getvalue())
+        self.assertEqual(redact.main(["--in", src, "--out", out, "--deny-file", missing, "--no-deny-file"]), 0)
+
+    def test_map_file_in_repo_rejected(self):
+        src = os.path.join(self.tmp, "in")
+        self._write(src, "a.ndjson", json.dumps({"p": "x"}) + "\n")
+        mapfile = os.path.join(redact.REPO_ROOT, "scripts", "capture", "selftest_map_never_written.json")
+        with mock.patch("sys.stderr", new=io.StringIO()):
+            rc = redact.main(["--in", src, "--out", os.path.join(self.tmp, "out"), "--map-file", mapfile, "--no-deny-file"])
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(mapfile))
+
+    def test_probe_file_rejected(self):
+        src = os.path.join(self.tmp, "in")
+        out = os.path.join(self.tmp, "out")
+        self._write(src, "x__pc4.ndjson", json.dumps({"p": "x"}) + "\n")
+        with mock.patch("sys.stderr", new=io.StringIO()) as err:
+            rc = redact.main(["--in", src, "--out", out, "--no-deny-file"])
+        self.assertEqual(rc, 1)
+        self.assertIn("probe file not allowed as fixture: x__pc4.ndjson", err.getvalue())
+        self.assertFalse(os.path.exists(out))
+
+    def test_tmp_cleaned_on_exception(self):
+        src = os.path.join(self.tmp, "in")
+        out = os.path.join(self.tmp, "out")
+        tmpdir = os.path.join(self.tmp, "fixed_tmp")
+        os.makedirs(tmpdir)
+        self._write(src, "a.ndjson", json.dumps({"p": "x"}) + "\n")
+        with mock.patch("tempfile.mkdtemp", return_value=tmpdir), \
+                mock.patch.object(redact, "redact_file", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                redact.main(["--in", src, "--out", out, "--no-deny-file"])
+        self.assertFalse(os.path.exists(tmpdir))
+        self.assertTrue(not os.path.exists(out) or os.listdir(out) == [])
 
     def test_deny_file_parsing(self):
         path = os.path.join(self.tmp, "deny.txt")

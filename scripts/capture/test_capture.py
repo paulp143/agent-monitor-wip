@@ -613,6 +613,21 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
 
+    def test_acp_path_dotdot_under_any_key(self):
+        """E1: '..' als Pfadsegment zählt auch unter fremden Schlüsseln, Freitext mit '...' bleibt erlaubt."""
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
+        allowed = capture.acp_permission_allowed
+        cases = [
+            ("read, ..-Pfad unter target", {"kind": "read", "rawInput": {"AbsolutePath": "hello.txt", "target": "sub/../../../../etc/passwd"}}, None, ["read"], (False, "path outside sandbox")),
+            ("search, TargetDirectories mit ..", {"kind": "search", "rawInput": {"TargetDirectories": ["sub/../../.."], "Query": "x"}}, None, ["search"], (False, "path outside sandbox")),
+            ("search, Includes mit ..", {"kind": "search", "rawInput": {"SearchPath": ".", "Includes": ["sub/../../../*"]}}, None, ["search"], (False, "path outside sandbox")),
+            ("edit, Freitext mit ... bleibt erlaubt", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "Description": "Editing... done"}}, None, ["edit"], (True, "")),
+        ]
+        for name, tool_call, allow_command, kinds, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
+
     def test_iter_strings(self):
         obj = {"command": "rm -rf ~", "nested": {"command": "x/y"}, "list": [{"a": "b"}, "c"]}
         self.assertCountEqual(capture.iter_strings(obj), [("command", "x/y"), ("a", "b"), ("list", "c")])

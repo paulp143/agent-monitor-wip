@@ -419,7 +419,7 @@ FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
 
 
 PATH_KEYS = ("file_path", "notebook_path", "path", "TargetFile", "AbsolutePath", "destination", "new_path", "Cwd", "cwd")
-PATH_KEY_RE = re.compile(r"(?i)(path|paths|file|files|dir|directory|cwd|destination|uri)$")
+PATH_KEY_RE = re.compile(r"(?i)(path|paths|file|files|dir|dirs|directory|directories|cwd|destination|uri|url)$")
 FILE_KINDS = ("edit", "delete", "move", "read", "search")
 
 
@@ -432,6 +432,7 @@ def suspicious_path(p: str) -> bool:
 def looks_like_path(s: str) -> bool:
     t = s.lstrip()
     return (t.startswith(("/", "~", "../")) or t == ".."
+            or re.search(r"(^|[/\\])\.\.([/\\]|$)", t) is not None
             or re.match(r"(?i)^file:", t) is not None
             or re.match(r"^[A-Za-z]:[\\/]", t) is not None)
 

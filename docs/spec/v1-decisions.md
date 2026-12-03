@@ -47,3 +47,13 @@ Beim Beenden stoppt die App alle Agents sauber. Beim nächsten Start erscheinen 
 Die Chat-Ansicht zeigt Todos einklappbar an, sofern die jeweilige CLI sie strukturiert liefert, z. B. als ACP-`plan`-Update bei agy.
 Claude Code 2.1.318 hat im `-p`/stream-json-Modus kein Todo-Tool; Beleg in `tasks/s0-findings.md`.
 Bei Claude bleibt der Todo-Bereich daher leer, bis es eine Quelle gibt.
+
+## D10: Projekt-Identität kanonisch (2026-12-03, ergänzt D4)
+Der Projektpfad wird kanonisch über `realpath(3)` bestimmt. Symlinks werden aufgelöst, `/tmp/x` und `/private/tmp/x` sind also dasselbe Projekt. Existiert der Pfad nicht, wird er nur lexikalisch normalisiert.
+Grund: Claude Code und agy melden ihr Arbeitsverzeichnis immer als physischen Pfad.
+Persistierte Pfade (D6) werden beim Laden nicht erneut normalisiert.
+
+## D11: Hardened Runtime ab S3 (2026-12-03, ergänzt D8)
+Die Hardened Runtime wird mit S3 eingeschaltet (`ENABLE_HARDENED_RUNTIME = YES`), dem Schritt, in dem die App erstmals Agent-Prozesse startet.
+Das Starten von Kindprozessen bleibt damit möglich. Code-Injection per DYLD wird blockiert.
+Hinweis: Agents erben die TCC-Rechte der App, deshalb bekommt die App keinen Full Disk Access.

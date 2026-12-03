@@ -246,6 +246,10 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(allowed({"kind": "fetch"}, None, sandbox), (False, "fetch not allowed"))
         self.assertEqual(allowed({"kind": "think"}, None, sandbox), (True, ""))
 
+    def test_file_tools_includes_read(self):
+        self.assertIn("Read", capture.FILE_TOOLS)
+        self.assertNotIn("WRITE_TOOLS", dir(capture))
+
     def test_effective_timeout_uses_config_default(self):
         cfg = {"default_timeout_s": 77}
         self.assertEqual(capture.effective_timeout(None, cfg), 77)

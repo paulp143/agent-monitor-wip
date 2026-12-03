@@ -376,7 +376,7 @@ def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
     return set()
 
 
-WRITE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
+FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
 
 
 def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "list[str]", allow_command_prefix, sandbox: str) -> dict:
@@ -399,7 +399,7 @@ def claude_permission_reply(req: dict, policy: str, answer_label, allow_tools: "
         return deny("tool not allowed by capture harness")
     if tool == "Bash" and allow_command_prefix and not str(inp.get("command", "")).startswith(allow_command_prefix):
         return deny("command not allowed by capture harness")
-    if tool in WRITE_TOOLS and "file_path" in inp:
+    if tool in FILE_TOOLS and "file_path" in inp:
         target = os.path.realpath(os.path.join(sandbox, inp["file_path"]))
         if not target.startswith(os.path.realpath(sandbox) + os.sep):
             return deny("path outside sandbox")

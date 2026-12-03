@@ -28,6 +28,9 @@ DROP_KEYS = {"account", "memory_paths", "messaging_socket_path", "pid", "plugins
 # Werte unter diesen Schlüsseln werden typerhaltend neutralisiert (Rate-Limit- und Zeitstempel-Werte, keine Geheimnisse).
 NEUTRALIZE_KEYS = {"utilization", "resetsAt", "resets_at", "overageStatus", "overageResetsAt", "overageDisabledReason",
                    "rateLimitType", "fast_mode_disabled_reason", "timestamp"}
+# Unterhalb von rate_limit_info (beliebige Tiefe) werden diese Schlüssel typerhaltend neutralisiert.
+RATE_LIMIT_KEY = "rate_limit_info"
+RATE_LIMIT_NEUTRALIZE_KEYS = {"status", "isUsingOverage"}
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ID_RE = re.compile(r"\b(req|msg|toolu)_[A-Za-z0-9]{10,}\b")
 _ID_PREFIX = {"req": "REQ", "msg": "MSG", "toolu": "TOOLU"}
@@ -146,22 +149,23 @@ class Redactor:
             return 0
         return "<NEUTRAL>"
 
-    def redact_obj(self, o):
+    def redact_obj(self, o, in_rate: bool = False):
+        """in_rate: wir stehen unterhalb eines rate_limit_info-Schlüssels (beliebige Tiefe)."""
         if isinstance(o, dict):
             out = {}
             for k, v in o.items():
                 new_k = self._unique_key(out, self.redact_str(k))
                 if k in DROP_KEYS:
                     out[new_k] = self._drop_shape(v)
-                elif k in NEUTRALIZE_KEYS:
+                elif k in NEUTRALIZE_KEYS or (in_rate and k in RATE_LIMIT_NEUTRALIZE_KEYS):
                     out[new_k] = self._neutral_shape(v)
                 elif SECRET_KEY_RE.match(k):
                     out[new_k] = "<REDACTED>"
                 else:
-                    out[new_k] = self.redact_obj(v)
+                    out[new_k] = self.redact_obj(v, in_rate or k == RATE_LIMIT_KEY)
             return out
         if isinstance(o, list):
-            return [self.redact_obj(x) for x in o]
+            return [self.redact_obj(x, in_rate) for x in o]
         if isinstance(o, str):
             return self.redact_str(o)
         return o

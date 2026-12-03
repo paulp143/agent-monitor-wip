@@ -102,7 +102,14 @@ class RedactTests(unittest.TestCase):
     def test_neutralize_keys(self):
         r = Redactor("/Users/x", [])
         out = r.redact_obj({"rate_limit_info": {"utilization": 0.42, "status": "allowed", "resetsAt": 1764800000}})
-        self.assertEqual(out, {"rate_limit_info": {"utilization": 0, "status": "allowed", "resetsAt": 0}})
+        self.assertEqual(out, {"rate_limit_info": {"utilization": 0, "status": "<NEUTRAL>", "resetsAt": 0}})
+
+    def test_rate_limit_status_neutralized_only_below_key(self):
+        r = Redactor("/Users/x", [])
+        out = r.redact_obj({"rate_limit_info": {"status": "allowed", "isUsingOverage": True}, "status": "ok"})
+        self.assertEqual(out, {"rate_limit_info": {"status": "<NEUTRAL>", "isUsingOverage": False}, "status": "ok"})
+        deep = r.redact_obj({"a": [{"rate_limit_info": {"x": {"isUsingOverage": True}}}]})
+        self.assertEqual(deep, {"a": [{"rate_limit_info": {"x": {"isUsingOverage": False}}}]})
 
     def test_neutralize_keeps_types(self):
         r = Redactor("/Users/x", [])

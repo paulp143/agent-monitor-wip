@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import io
+import itertools
 import json
 import os
 import queue
@@ -14,6 +15,26 @@ import unittest
 from unittest import mock
 
 import capture
+
+# Parallele Suiten teilen sich SANDBOX_ROOT. Alle Namen tragen deshalb die PID, und jeder Prozess räumt nur seine eigenen Sandboxen weg.
+TAG = f"p{os.getpid()}"
+_FAKE_COUNTER = itertools.count(1)
+_SANDBOXES: "list[str]" = []
+
+
+def _track(name: str) -> str:
+    """Merkt sich eine Sandbox dieses Prozesses. tearDownModule entfernt sie wieder."""
+    path = os.path.join(capture.SANDBOX_ROOT, name)
+    _SANDBOXES.append(path)
+    return path
+
+
+def tearDownModule():
+    for path in _SANDBOXES:
+        if os.path.islink(path):
+            os.unlink(path)
+        else:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _read_records(path):
@@ -45,7 +66,8 @@ def run_fake(provider, mode, scenario, policy=None, extra=(), resume_id=None, sc
     scn = copy.deepcopy(capture.load_scenarios()[scenario])
     scn.update(scn_patch or {})
     pol = policy or scn["policy"]
-    sandbox = capture.prepare_sandbox("selftest_fake", scn["seed"])
+    sandbox = capture.prepare_sandbox(f"selftest_fake_{os.getpid()}_{next(_FAKE_COUNTER)}", scn["seed"])
+    _SANDBOXES.append(sandbox)
     raw = tempfile.mkdtemp()
     try:
         tee = capture.Tee(os.path.join(raw, "run.ndjson"), time.monotonic())
@@ -209,12 +231,14 @@ class FakeCliTests(unittest.TestCase):
 class CoreTests(unittest.TestCase):
     def setUp(self):
         self.raw = tempfile.mkdtemp()
+        for s in capture.SELFTEST_SCENARIOS:
+            _track(f"selftest_{s}_{TAG}")
 
     def tearDown(self):
         shutil.rmtree(self.raw, ignore_errors=True)
 
     def _run(self, *extra):
-        return capture.main(["--provider", "selftest", "--raw-dir", self.raw, *extra])
+        return capture.main(["--provider", "selftest", "--raw-dir", self.raw, "--tag", TAG, *extra])
 
     def test_dry_run_prints_argv_no_process(self):
         buf = io.StringIO()
@@ -230,7 +254,7 @@ class CoreTests(unittest.TestCase):
     def test_echo_roundtrip(self):
         rc = self._run("--scenario", "echo")
         self.assertEqual(rc, 0)
-        recs = _read_records(os.path.join(self.raw, "selftest", "echo.ndjson"))
+        recs = _read_records(os.path.join(self.raw, "selftest", f"echo__{TAG}.ndjson"))
         dirs = [r["dir"] for r in recs]
         self.assertLess(dirs.index("in"), dirs.index("out"))
         last = recs[-1]
@@ -243,7 +267,7 @@ class CoreTests(unittest.TestCase):
             rc = self._run("--scenario", "hang", "--timeout", "3")
         elapsed = time.monotonic() - start
         self.assertEqual(rc, 3)
-        recs = _read_records(os.path.join(self.raw, "selftest", "hang.ndjson"))
+        recs = _read_records(os.path.join(self.raw, "selftest", f"hang__{TAG}.ndjson"))
         self.assertIn(recs[-1]["line"]["terminate"]["how"], ("sigterm", "sigkill"))
         self.assertLess(elapsed, 8)
 
@@ -280,9 +304,9 @@ class CoreTests(unittest.TestCase):
                 mock.patch.object(capture, "run_claude", side_effect=boom), \
                 mock.patch.object(capture, "TERM_GRACE_S", 0.5):
             rc = capture.main(["--provider", "claude", "--scenario", "text", "--raw-dir", self.raw,
-                               "--timeout", "5", "--tag", "selftest_exc"])
+                               "--timeout", "5", "--tag", TAG])
         self.assertEqual(rc, capture.EXIT_HARNESS_ERROR)
-        recs = _read_records(os.path.join(self.raw, "claude", "text__selftest_exc.ndjson"))
+        recs = _read_records(os.path.join(self.raw, "claude", f"text__{TAG}.ndjson"))
         self.assertEqual(recs[-1]["line"]["script_exit"], 7)
         self.assertTrue(any(r["dir"] == "meta" and "harness_exception" in r["line"] for r in recs))
         self.assertEqual(len(pids), 1)
@@ -292,7 +316,7 @@ class CoreTests(unittest.TestCase):
     def test_crash_records_exit_code(self):
         rc = self._run("--scenario", "crash")
         self.assertEqual(rc, 5)
-        recs = _read_records(os.path.join(self.raw, "selftest", "crash.ndjson"))
+        recs = _read_records(os.path.join(self.raw, "selftest", f"crash__{TAG}.ndjson"))
         self.assertEqual(recs[-1]["line"]["terminate"]["exit_code"], 7)
 
     def test_guard_rejects_repo_path(self):
@@ -311,8 +335,9 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(os.path.exists(target), existed)
 
     def test_prepare_sandbox_rejects_bad_seed_name(self):
+        _track(f"selftest_guardcheck_{TAG}")
         with self.assertRaises(SystemExit):
-            capture.prepare_sandbox("selftest_guardcheck", {"../a": "x"})
+            capture.prepare_sandbox(f"selftest_guardcheck_{TAG}", {"../a": "x"})
 
     def test_parse_line_nonjson_and_crlf(self):
         self.assertEqual(capture.parse_line("abc\r\n"), "abc")
@@ -667,10 +692,11 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(capture.main(argv), capture.EXIT_OK)
 
     def test_reused_sandbox_with_claude_dir_rejected(self):
-        path = capture.prepare_sandbox("selftest_resume", {})
+        _track(f"selftest_resume_{TAG}")
+        path = capture.prepare_sandbox(f"selftest_resume_{TAG}", {})
         os.makedirs(os.path.join(path, ".claude"))
         with self.assertRaises(SystemExit) as cm:
-            capture.prepare_sandbox("selftest_resume", {}, reuse=True)
+            capture.prepare_sandbox(f"selftest_resume_{TAG}", {}, reuse=True)
         self.assertEqual(cm.exception.code, capture.EXIT_GUARD)
         self.assertTrue(os.path.isdir(os.path.join(path, ".claude")))
 
@@ -680,15 +706,14 @@ class ProviderTests(unittest.TestCase):
         keep = os.path.join(target, "keep.txt")
         with open(keep, "w", encoding="utf-8") as f:
             f.write("x")
-        link = os.path.join(capture.SANDBOX_ROOT, "selftest_symlink")
+        link = _track(f"selftest_symlink_{TAG}")
         if os.path.lexists(link):
             os.unlink(link)
         os.symlink(target, link)
-        self.addCleanup(os.unlink, link)
         for reuse in (False, True):
             with self.subTest(reuse=reuse):
                 with self.assertRaises(SystemExit) as cm:
-                    capture.prepare_sandbox("selftest_symlink", {}, reuse=reuse)
+                    capture.prepare_sandbox(f"selftest_symlink_{TAG}", {}, reuse=reuse)
                 self.assertEqual(cm.exception.code, capture.EXIT_GUARD)
         self.assertTrue(os.path.exists(keep))
 
@@ -698,15 +723,16 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(capture.record_ext("claude"), ".ndjson")
         acp_info = {"found_markers": set(capture.load_scenarios()["text"]["expect"]["agy-acp"]),
                     "session_id": None, "cost_usd": None, "killed": False}
+        _track(f"text__{TAG}")
         with mock.patch.object(capture, "build_argv", return_value=[sys.executable, "-I", capture.FAKE_CLI, "echo"]), \
                 mock.patch.object(capture, "_version", return_value="x"), \
                 mock.patch.object(capture, "_snap", return_value=("", {})), \
                 mock.patch.object(capture, "run_agy_acp", return_value=(set(), acp_info)):
             rc = capture.main(["--provider", "agy-acp", "--scenario", "text", "--raw-dir", self.raw,
-                               "--tag", "selftest_ext", "--timeout", "5"])
+                               "--tag", TAG, "--timeout", "5"])
         self.assertEqual(rc, capture.EXIT_OK)
-        self.assertTrue(os.path.exists(os.path.join(self.raw, "agy-acp", "text__selftest_ext.jsonl")))
-        self.assertFalse(os.path.exists(os.path.join(self.raw, "agy-acp", "text__selftest_ext.ndjson")))
+        self.assertTrue(os.path.exists(os.path.join(self.raw, "agy-acp", f"text__{TAG}.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(self.raw, "agy-acp", f"text__{TAG}.ndjson")))
 
     def _run_resume1(self, flags, session_id):
         expect = capture.load_scenarios()["resume_1"]["expect"]["claude"]
@@ -714,12 +740,13 @@ class ProviderTests(unittest.TestCase):
         def fake_run(proc, q, tee, scn, sandbox, policy, opts, deadline):
             return flags, {"found_markers": set(expect), "session_id": session_id, "cost_usd": 0.0, "killed": False}
 
+        _track(f"resume_1__{TAG}")
         with mock.patch.object(capture, "build_argv", return_value=[sys.executable, "-I", capture.FAKE_CLI, "echo"]), \
                 mock.patch.object(capture, "_version", return_value="x"), \
                 mock.patch.object(capture, "_snap", return_value=("", {})), \
                 mock.patch.object(capture, "run_claude", side_effect=fake_run):
             return capture.main(["--provider", "claude", "--scenario", "resume_1", "--raw-dir", self.raw,
-                                 "--tag", "selftest_n3", "--timeout", "5"])
+                                 "--tag", TAG, "--timeout", "5"])
 
     def test_session_id_file_only_on_success(self):
         path = os.path.join(self.raw, "claude", "last_session_id.txt")
@@ -778,11 +805,12 @@ class ProviderTests(unittest.TestCase):
                 self.assertIsNone(scn["allow_command"], name)
 
     def test_resume_reuses_sandbox(self):
-        path = capture.prepare_sandbox("selftest_resume", {})
+        _track(f"selftest_resume_{TAG}")
+        path = capture.prepare_sandbox(f"selftest_resume_{TAG}", {})
         keep = os.path.join(path, "keep.txt")
         with open(keep, "w", encoding="utf-8") as f:
             f.write("x")
-        capture.prepare_sandbox("selftest_resume", {}, reuse=True)
+        capture.prepare_sandbox(f"selftest_resume_{TAG}", {}, reuse=True)
         self.assertTrue(os.path.exists(keep))
 
     def test_load_config_defaults(self):

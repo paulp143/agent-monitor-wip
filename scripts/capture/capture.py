@@ -286,13 +286,14 @@ def run_selftest(args) -> int:
     if scenario not in SELFTEST_SCENARIOS:
         return EXIT_GUARD
     flags: "set[int]" = set()
-    sandbox = prepare_sandbox(f"selftest_{scenario}", {})
+    sandbox_name = f"selftest_{scenario}" + (f"_{args.tag}" if args.tag else "")
+    sandbox = prepare_sandbox(sandbox_name, {})
     stamm = _stamm(scenario, args.tag)
     t0 = time.monotonic()
     tee = Tee(os.path.join(args.raw_dir, "selftest", f"{stamm}.ndjson"), t0)
     env = build_env()
     argv = [sys.executable, "-I", FAKE_CLI, scenario]
-    tee.write("meta", {"argv": argv, "cwd": f"<SANDBOX>/selftest_{scenario}", "env_keys": sorted(env)})
+    tee.write("meta", {"argv": argv, "cwd": f"<SANDBOX>/{sandbox_name}", "env_keys": sorted(env)})
     proc = spawn(argv, sandbox, env)
     q: queue.Queue = queue.Queue()
     readers = start_readers(proc, q, tee)

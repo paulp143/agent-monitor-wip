@@ -1,7 +1,7 @@
 import AgentMonitorCore
 import SwiftUI
 
-/// Platzhalter-Hauptansicht: leere Sidebar und ein Detailbereich.
+/// Placeholder main view: an empty sidebar and a detail area.
 struct ContentView: View {
     var body: some View {
         NavigationSplitView {

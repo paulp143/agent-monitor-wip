@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Einstiegspunkt der App: ein Fenster mit der Session-Übersicht.
+/// Entry point of the app: one window with the session overview.
 @main
 struct AgentMonitorWhipApp: App {
     var body: some Scene {

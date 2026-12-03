@@ -1,6 +1,6 @@
-/// Art der CLI, mit der ein Agent läuft (siehe D1 in docs/spec/v1-decisions.md).
+/// Kind of CLI an agent runs with (see D1 in docs/spec/v1-decisions.md).
 ///
-/// Der `rawValue` wird in den Session-Metadaten gespeichert (D6) und darf sich nicht ändern.
+/// The `rawValue` is stored in the session metadata (D6) and must never change.
 public enum AgentKind: String, CaseIterable, Codable, Hashable, Sendable {
     /// Claude Code (`claude`).
     case claude

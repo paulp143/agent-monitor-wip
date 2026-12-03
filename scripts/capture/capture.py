@@ -383,8 +383,17 @@ def markers_acp(obj: dict, pending: "dict[int, str]") -> "set[str]":
     if "method" in obj:
         return {obj["method"]}
     if obj.get("id") in pending:
+        if "error" in obj:
+            return {"error:" + pending[obj["id"]]}
         return {"response:" + pending[obj["id"]]}
     return set()
+
+
+ACP_AUTH_RE = re.compile(r"(?i)\bauth(entication|enticate|orization|_required)?\b")
+
+
+def acp_is_auth_error(res) -> bool:
+    return ACP_AUTH_RE.search(json.dumps(res)) is not None
 
 
 FILE_TOOLS = ("Edit", "Write", "Read", "MultiEdit", "NotebookEdit")
@@ -737,26 +746,27 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
             method = "session/resume"
         else:
             tee.write("meta", {"resume_unsupported": True})
-            s.flags.add(EXIT_MARKER_MISSING)
+            s.flags.add(EXIT_GUARD)
             return s.flags, _acp_info(s)
         kind, res = s.call(method, {"sessionId": resume_id, "cwd": sandbox, "mcpServers": []})
         s.session_id = resume_id
     else:
         kind, res = s.call("session/new", {"cwd": sandbox, "mcpServers": []})
-        if kind == "error" and "auth" in json.dumps(res).lower():
+        if kind == "error" and acp_is_auth_error(res):
             tee.write("meta", {"auth_required": True})
             s.flags.add(EXIT_EARLY)
             return s.flags, _acp_info(s)
-        if not s.check(kind, early):
-            return s.flags, _acp_info(s)
-        s.session_id = (res or {}).get("sessionId")
+        if kind == "result":
+            s.session_id = (res or {}).get("sessionId")
     if not s.check(kind, early):
         return s.flags, _acp_info(s)
     for text in scn["prompts"]:
-        kind, _ = s.call("session/prompt", {"sessionId": s.session_id, "prompt": [{"type": "text", "text": text}]})
-        if kind == "timeout":
-            s.flags.add(EXIT_TIMEOUT)
-        if kind != "result":
+        kind, res = s.call("session/prompt", {"sessionId": s.session_id, "prompt": [{"type": "text", "text": text}]})
+        if kind == "error" and acp_is_auth_error(res):
+            tee.write("meta", {"auth_required": True})
+            s.flags.add(EXIT_EARLY)
+            break
+        if not s.check(kind, early):
             break
     return s.flags, _acp_info(s)
 

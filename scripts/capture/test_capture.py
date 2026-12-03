@@ -319,6 +319,18 @@ class ProviderTests(unittest.TestCase):
     def test_markers_acp_response(self):
         self.assertEqual(capture.markers_acp({"id": 1, "result": {}}, {1: "initialize"}), {"response:initialize"})
 
+    def test_markers_acp_error(self):
+        self.assertEqual(capture.markers_acp({"id": 1, "error": {}}, {1: "session/prompt"}), {"error:session/prompt"})
+
+    def test_markers_acp_method_wins(self):
+        self.assertEqual(capture.markers_acp({"id": 1, "method": "session/update"}, {1: "initialize"}), {"session/update"})
+
+    def test_acp_is_auth_error(self):
+        self.assertTrue(capture.acp_is_auth_error({"message": "Authentication required"}))
+        self.assertTrue(capture.acp_is_auth_error({"message": "auth_required"}))
+        self.assertFalse(capture.acp_is_auth_error({"message": "model failed"}))
+        self.assertFalse(capture.acp_is_auth_error({"message": "author of the file"}))
+
     def test_acp_permission_allowed(self):
         sandbox = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, sandbox, True)

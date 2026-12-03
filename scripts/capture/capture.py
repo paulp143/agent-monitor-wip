@@ -1,7 +1,8 @@
-"""Mitschnitt-Gerüst für die S0-Schnittstellen-Verifikation (Claude Code und agy).
+"""Capture harness for the S0 interface verification (Claude Code and agy).
 
-Startet die CLIs nur in der Sandbox, nie im Repo, und schreibt Roh-Mitschnitte
-nach RAW_ROOT. Die Roh-Mitschnitte werden nie committet (siehe redact.py).
+Starts the CLIs only inside the sandbox, never in the repo, and writes raw recordings
+to RAW_ROOT. Raw recordings are never committed (see redact.py).
+Both roots can be set via S0_SANDBOX_ROOT and S0_RAW_ROOT (see configured_root).
 """
 import argparse
 import contextlib
@@ -40,14 +41,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = str(pathlib.Path(HERE).parents[1])
 FAKE_CLI = os.path.join(HERE, "fake_cli.py")
 EXIT_OK, EXIT_GUARD, EXIT_TIMEOUT, EXIT_MARKER_MISSING, EXIT_EARLY, EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_AUTH = 0, 2, 3, 4, 5, 6, 7, 8
-EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_AUTH, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # erster zutreffender gewinnt
+EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_AUTH, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # first match wins
 IDLE_TIMEOUT_S = 45
 TERM_GRACE_S = 5
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
 SEED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SET_ENV_KEY_RE = re.compile(r"^CLAUDE_CODE_ENABLE_[A-Z_]+$")
 RESUME_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-# Flags, die Isolation und Freigaben steuern. Sie gehören nur in scenarios.json und die Basis-argv, nie in --extra-arg.
+# Flags that control isolation and permissions. They belong only in scenarios.json and the base argv, never in --extra-arg.
 FORBIDDEN_FLAGS = ("--bare", "--add-dir", "--settings", "--mcp-config", "--allowedTools", "--allowed-tools",
                    "--permission-mode", "--permission-prompt-tool", "--setting-sources", "--plugin-dir", "--agents",
                    "--mode", "--strict-mcp-config", "--disable-slash-commands", "--max-budget-usd")
@@ -64,12 +65,12 @@ SELFTEST_SCENARIOS = ("echo", "hang", "crash")
 
 
 class Tee:
-    """Schreibt jede Zeile als NDJSON-Datensatz {"t", "dir", "line"}. Thread-safe."""
+    """Writes every line as an NDJSON record {"t", "dir", "line"}. Thread-safe."""
 
     def __init__(self, path: str, t0: float):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)  # auch für eine bereits vorhandene Datei mit anderem Modus
+        os.fchmod(fd, 0o600)  # also for an existing file with a different mode
         self._f = os.fdopen(fd, "w", encoding="utf-8")
         self._t0 = t0
         self._lock = threading.Lock()
@@ -167,7 +168,7 @@ def _reader(stream, dir_name: str, q: queue.Queue, tee: Tee) -> None:
 
 def send(proc: subprocess.Popen, obj: "dict | str", tee: Tee, direction: str = "in") -> bool:
     s = json.dumps(obj, separators=(",", ":")) if isinstance(obj, dict) else obj
-    # Protokoll vor dem Schreiben: die Antwort der CLI kann nicht vor dem "in"-Datensatz stehen.
+    # Record before writing: the CLI's answer cannot precede the "in" record.
     tee.write(direction, obj)
     try:
         proc.stdin.write(s + "\n")
@@ -269,7 +270,7 @@ def record_ext(provider: str) -> str:
 
 
 def _parse_args(argv):
-    p = argparse.ArgumentParser(description="S0 Mitschnitt-Gerüst", allow_abbrev=False)
+    p = argparse.ArgumentParser(description="S0 capture harness", allow_abbrev=False)
     p.add_argument("--provider", required=True, choices=PROVIDERS)
     p.add_argument("--scenario", required=True)
     p.add_argument("--model")
@@ -456,7 +457,7 @@ def looks_like_path(s: str) -> bool:
 
 
 def iter_strings(o, key=None, top=True) -> "list[tuple[str | None, str]]":
-    """Alle str-Werte mit dem nächsten dict-Schlüssel. Listen erben den Schlüssel. Auf oberster Ebene fehlen command/CommandLine."""
+    """All str values with their nearest dict key. Lists inherit the key. command/CommandLine are skipped at the top level."""
     out: "list[tuple[str | None, str]]" = []
     if isinstance(o, dict):
         for k, v in o.items():
@@ -472,7 +473,7 @@ def iter_strings(o, key=None, top=True) -> "list[tuple[str | None, str]]":
 
 
 def find_command_values(raw) -> list:
-    """Werte unter den Schlüsseln command/commandLine (ohne Beachtung der Groß-/Kleinschreibung), auf jeder Ebene."""
+    """Values under the keys command/commandLine (case-insensitive), at every level."""
     out: list = []
     if isinstance(raw, dict):
         for k, v in raw.items():
@@ -601,7 +602,7 @@ def acp_permission_allowed(tool_call: dict, allow_command, allow_kinds: "list[st
         return False, "unexpected key for execute"
     if kind in FILE_KINDS and not paths:
         if kind == "search" and not raw and not locations:
-            return True, ""  # agy sucht ohne Pfadangabe im cwd, also in der Sandbox
+            return True, ""  # without a path agy searches the cwd, i.e. the sandbox
         return False, "no path for file operation"
     return True, ""
 
@@ -702,7 +703,7 @@ def run_agy_stream(proc, q, tee, scn, deadline):
         if kind != "out":
             continue
         if raw is None:
-            # Ohne Prompts (error_bad_input) gilt EOF als Ende. Mit Prompts ist EOF vor result ein früher Abbruch.
+            # Without prompts (error_bad_input) EOF counts as the end. With prompts, EOF before result is an early exit.
             if prompts and not done and not scn["expect_early"]:
                 flags.add(EXIT_EARLY)
             break
@@ -758,7 +759,7 @@ class AcpSession:
         rid = self.next_id
         self.next_id += 1
         self.pending[rid] = method
-        self.pending[str(rid)] = method  # CLI darf IDs als String zurückgeben
+        self.pending[str(rid)] = method  # the CLI may return IDs as strings
         self.prompt_pending = method == "session/prompt"
         try:
             self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
@@ -808,7 +809,7 @@ class AcpSession:
                 policy = self.policy
                 if policy == "allow":
                     ok, reason = acp_permission_allowed(tool_call, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
-                    # Der gespeicherte Stand muss für sich allein passen, damit der Request ihn nicht überdeckt.
+                    # The stored state must pass on its own so that the request cannot mask it.
                     if ok and stored.get("kind"):
                         ok, reason = acp_permission_allowed(stored, self.scn["allow_command"], self.scn["acp_allow_kinds"], self.sandbox)
                     if not ok:
@@ -822,7 +823,7 @@ class AcpSession:
                 self._send({"jsonrpc": "2.0", "id": req["id"], "result": result})
             else:
                 self._send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32601, "message": "Method not found"}})
-        except Exception as e:  # kaputte Anfrage der CLI darf den Harness nicht abbrechen
+        except Exception as e:  # a malformed CLI request must not abort the harness
             self.tee.write("meta", {"acp_answer_error": type(e).__name__})
             if isinstance(req.get("method"), str) and req["method"] == "session/request_permission":
                 self._send({"jsonrpc": "2.0", "id": req.get("id"), "result": {"outcome": {"outcome": "cancelled"}}})
@@ -845,7 +846,7 @@ class AcpSession:
                 time.sleep(self.scn["kill_after_first_tool_s"])
                 _kill_group(self.proc)
                 self.killed = True
-        except Exception as e:  # kaputte Notification der CLI darf den Harness nicht abbrechen
+        except Exception as e:  # a malformed CLI notification must not abort the harness
             self.tee.write("meta", {"acp_notify_error": type(e).__name__})
 
     def check(self, kind: str, expect_early: bool) -> bool:
@@ -863,7 +864,7 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
     early = scn["expect_early"]
 
     def auth_stop(kind: str, res) -> bool:
-        """Anmeldefehler bei einer Antwort: Exit 8 statt Exit 5. True, wenn der Lauf hier endet."""
+        """Auth error in a response: exit 8 instead of exit 5. True if the run ends here."""
         if kind == "error" and acp_is_auth_error(res):
             tee.write("meta", {"auth_required": True})
             s.flags.add(EXIT_AUTH)
@@ -973,7 +974,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if scn["resume_of"]:
         resume_id = _read_resume_id(args.raw_dir, provider)
         if not resume_id:
-            print(f"resume: {os.path.join(args.raw_dir, provider, 'last_session_id.txt')} fehlt", file=sys.stderr)
+            print(f"resume: {os.path.join(args.raw_dir, provider, 'last_session_id.txt')} missing", file=sys.stderr)
             return EXIT_GUARD
         if not RESUME_ID_RE.fullmatch(resume_id):
             return EXIT_GUARD
@@ -1015,7 +1016,7 @@ def main(argv: "list[str] | None" = None) -> int:
         else:
             run_flags, info = run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline)
         flags |= run_flags
-    except Exception as e:  # Harness-Fehler: Prozess trotzdem sauber abräumen (finally unten)
+    except Exception as e:  # harness error: still clean up the process (finally below)
         tee.write("meta", {"harness_exception": f"{type(e).__name__}: {e}"})
         flags.add(EXIT_HARNESS_ERROR)
         info = {"found_markers": set(), "session_id": None, "cost_usd": None, "killed": False}

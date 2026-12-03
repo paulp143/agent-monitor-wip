@@ -16,14 +16,14 @@ from unittest import mock
 
 import capture
 
-# Parallele Suiten teilen sich SANDBOX_ROOT. Alle Namen tragen deshalb die PID, und jeder Prozess räumt nur seine eigenen Sandboxen weg.
+# Parallel suites share SANDBOX_ROOT. All names therefore carry the PID, and each process removes only its own sandboxes.
 TAG = f"p{os.getpid()}"
 _FAKE_COUNTER = itertools.count(1)
 _SANDBOXES: "list[str]" = []
 
 
 def _track(name: str) -> str:
-    """Merkt sich eine Sandbox dieses Prozesses. tearDownModule entfernt sie wieder."""
+    """Remembers a sandbox of this process. tearDownModule removes it again."""
     path = os.path.join(capture.SANDBOX_ROOT, name)
     _SANDBOXES.append(path)
     return path
@@ -59,9 +59,9 @@ class _StubProc:
 
 
 def run_fake(provider, mode, scenario, policy=None, extra=(), resume_id=None, scn_patch=None, deadline_s=10):
-    """Fährt einen Lauf gegen fake_cli.py. Liefert (flags, info, records, sandbox, term).
+    """Runs against fake_cli.py. Returns (flags, info, records, sandbox, term).
 
-    info["exit"] ist der Exit-Code, den main() für diesen Lauf setzen würde (inkl. fehlender Marker).
+    info["exit"] is the exit code main() would set for this run (including missing markers).
     """
     scn = copy.deepcopy(capture.load_scenarios()[scenario])
     scn.update(scn_patch or {})
@@ -151,12 +151,12 @@ class FakeCliTests(unittest.TestCase):
             self.assertEqual(flags, {capture.EXIT_AUTH})
             self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
             self.assertEqual(info["exit"], capture.EXIT_AUTH)
-        with self.subTest("auth bei initialize"):
+        with self.subTest("auth on initialize"):
             flags, info, recs, _, _ = run_fake("agy-acp", "acp_auth_init", "text")
             self.assertEqual(flags, {capture.EXIT_AUTH})
             self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
             self.assertEqual(info["exit"], capture.EXIT_AUTH)
-        with self.subTest("auth bei session/load"):
+        with self.subTest("auth on session/load"):
             flags, info, recs, _, _ = run_fake("agy-acp", "acp_auth_load", "resume_2", resume_id="s-1")
             self.assertEqual(flags, {capture.EXIT_AUTH})
             self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
@@ -236,12 +236,12 @@ class FakeCliTests(unittest.TestCase):
             self.assertEqual(term["exit_code"], 1)
             first_in = next(r for r in recs if r["dir"] == "in")
             self.assertEqual(first_in["line"], "not json")
-        with self.subTest("ERROR-Result ohne erwartetes Fehlerszenario"):
+        with self.subTest("ERROR result without expected error scenario"):
             flags, info, recs, _, _ = run_fake("agy-stream", "agy_stream_error", "text")
             self.assertEqual(info["exit"], 5)
             self.assertIn(capture.EXIT_EARLY, flags)
             self.assertTrue(any(r["dir"] == "meta" and r["line"] == {"agy_result_status": "ERROR"} for r in recs))
-        with self.subTest("ERROR-Result bei erwartetem Fehlerszenario bleibt 0"):
+        with self.subTest("ERROR result with expected error scenario stays 0"):
             flags, info, _, _, _ = run_fake("agy-stream", "agy_stream_error", "error_model")
             self.assertEqual(flags, set())
             self.assertEqual(info["exit"], 0)
@@ -308,7 +308,7 @@ class CoreTests(unittest.TestCase):
     def test_tee_write_after_close_is_noop(self):
         tee = capture.Tee(os.path.join(self.raw, "late.ndjson"), time.monotonic())
         tee.close()
-        tee.write("out", "late line")  # darf nicht werfen (späte Reader-Threads)
+        tee.write("out", "late line")  # must not raise (late reader threads)
 
     def test_main_harness_exception_cleans_up(self):
         pids: "list[int]" = []
@@ -556,7 +556,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(errors, ["AttributeError", "AttributeError"])
 
     def test_answer_checks_stored_state_separately(self):
-        """E3: Gespeicherter Stand und Request werden je geprüft. Der Request darf einen gespeicherten Pfad nicht überdecken."""
+        """E3: Stored state and request are checked separately. The request must not mask a stored path."""
         sandbox = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, sandbox, True)
         raw_dir = tempfile.mkdtemp()
@@ -621,9 +621,9 @@ class ProviderTests(unittest.TestCase):
                     "params": {"sessionId": "s-1", "update": {"sessionUpdate": kind}}}
 
         s.session_id = "s-1"
-        s._notify(note("agent_message_chunk"))  # kein Prompt läuft
+        s._notify(note("agent_message_chunk"))  # no prompt running
         s.prompt_pending = True
-        s._notify(note("tool_call"))  # falscher Update-Typ
+        s._notify(note("tool_call"))  # wrong update type
         self.assertEqual(proc.stdin.written, [])
         s._notify(note("agent_message_chunk"))
         tee.close()
@@ -643,17 +643,17 @@ class ProviderTests(unittest.TestCase):
         allowed = capture.acp_permission_allowed
         ex = ["execute"]
         cases = [
-            ("execute exakt, Cwd außerhalb", {"kind": "execute", "rawInput": {"command": "touch allowed.txt", "Cwd": "/Users/x"}}, ex, (False, "path outside sandbox")),
-            ("move, destination außerhalb", {"kind": "move", "rawInput": {"destination": "/tmp/x"}}, ["move"], (False, "path outside sandbox")),
-            ("ohne kind", {"rawInput": {"command": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
-            ("kind other mit CommandLine", {"kind": "other", "rawInput": {"CommandLine": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
-            ("rawInput als String", {"kind": "execute", "rawInput": "x"}, ex, (False, "rawInput not an object")),
-            ("execute exakt erlaubt", {"kind": "execute", "rawInput": {"command": "/bin/ls"}}, ex, (True, "")),
-            ("read innerhalb", {"kind": "read", "locations": [{"path": sandbox}]}, ["read"], (True, "")),
+            ("execute exact, Cwd outside", {"kind": "execute", "rawInput": {"command": "touch allowed.txt", "Cwd": "/Users/x"}}, ex, (False, "path outside sandbox")),
+            ("move, destination outside", {"kind": "move", "rawInput": {"destination": "/tmp/x"}}, ["move"], (False, "path outside sandbox")),
+            ("without kind", {"rawInput": {"command": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
+            ("kind other with CommandLine", {"kind": "other", "rawInput": {"CommandLine": "touch allowed.txt"}}, ex, (False, "kind not allowed")),
+            ("rawInput as string", {"kind": "execute", "rawInput": "x"}, ex, (False, "rawInput not an object")),
+            ("execute exact allowed", {"kind": "execute", "rawInput": {"command": "/bin/ls"}}, ex, (True, "")),
+            ("read inside", {"kind": "read", "locations": [{"path": sandbox}]}, ["read"], (True, "")),
         ]
         for name, tool_call, kinds, expected in cases:
             with self.subTest(name):
-                allow_command = "/bin/ls" if name == "execute exakt erlaubt" else "touch allowed.txt"
+                allow_command = "/bin/ls" if name == "execute exact allowed" else "touch allowed.txt"
                 self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
         edit = {"kind": "edit", "locations": [{"path": "hello.txt"}]}
         self.assertEqual(allowed(edit, "x", ["edit"], sandbox), (True, ""))
@@ -663,51 +663,51 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(allowed({"kind": "fetch"}, None, ["execute"], sandbox), (False, "kind not allowed"))
         self.assertEqual(allowed({"kind": "think"}, None, ["think"], sandbox), (True, ""))
         hardening = [
-            ("zweiter Befehl verboten", {"kind": "execute", "rawInput": {"command": "ls", "CommandLine": "rm -rf ~"}}, "ls", ex, (False, "command not allowed")),
-            ("execute ohne Befehl", {"kind": "execute", "rawInput": {}}, "ls", ex, (False, "no command")),
-            ("read files-Liste außen", {"kind": "read", "rawInput": {"files": ["/etc/passwd"]}}, None, ["read"], (False, "path outside sandbox")),
-            ("read args.file außen", {"kind": "read", "rawInput": {"args": {"file": "/etc/passwd"}}}, None, ["read"], (False, "path outside sandbox")),
-            ("edit verschachtelter path", {"kind": "edit", "rawInput": {"path": "a.txt", "edits": [{"path": "/etc/x"}]}}, None, ["edit"], (False, "path outside sandbox")),
-            ("execute cwd außen", {"kind": "execute", "rawInput": {"command": "ls", "options": {"cwd": "/"}}}, "ls", ex, (False, "path outside sandbox")),
+            ("second command forbidden", {"kind": "execute", "rawInput": {"command": "ls", "CommandLine": "rm -rf ~"}}, "ls", ex, (False, "command not allowed")),
+            ("execute without command", {"kind": "execute", "rawInput": {}}, "ls", ex, (False, "no command")),
+            ("read files list outside", {"kind": "read", "rawInput": {"files": ["/etc/passwd"]}}, None, ["read"], (False, "path outside sandbox")),
+            ("read args.file outside", {"kind": "read", "rawInput": {"args": {"file": "/etc/passwd"}}}, None, ["read"], (False, "path outside sandbox")),
+            ("edit nested path", {"kind": "edit", "rawInput": {"path": "a.txt", "edits": [{"path": "/etc/x"}]}}, None, ["edit"], (False, "path outside sandbox")),
+            ("execute cwd outside", {"kind": "execute", "rawInput": {"command": "ls", "options": {"cwd": "/"}}}, "ls", ex, (False, "path outside sandbox")),
             ("edit TargetFile file-URI", {"kind": "edit", "rawInput": {"TargetFile": "file:///etc/passwd"}}, None, ["edit"], (False, "path outside sandbox")),
-            ("read ohne Pfad", {"kind": "read", "rawInput": {}}, None, ["read"], (False, "no path for file operation")),
-            ("read locations als String", {"kind": "read", "locations": "x"}, None, ["read"], (False, "malformed locations")),
-            ("read locations ohne dict", {"kind": "read", "locations": ["/etc"]}, None, ["read"], (False, "malformed locations")),
-            ("search ohne Pfad", {"kind": "search", "rawInput": {}}, None, ["search"], (True, "")),
-            ("read path innen", {"kind": "read", "rawInput": {"path": "hello.txt"}}, None, ["read"], (True, "")),
-            ("edit Freitext ist kein Pfad", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "CodeContent": "x\n", "Description": "Editing..."}}, None, ["edit"], (True, "")),
-            ("search Query ist kein Pfad", {"kind": "search", "rawInput": {"SearchPath": ".", "Query": "\\d+ 50%"}}, None, ["search"], (True, "")),
+            ("read without path", {"kind": "read", "rawInput": {}}, None, ["read"], (False, "no path for file operation")),
+            ("read locations as string", {"kind": "read", "locations": "x"}, None, ["read"], (False, "malformed locations")),
+            ("read locations without dict", {"kind": "read", "locations": ["/etc"]}, None, ["read"], (False, "malformed locations")),
+            ("search without path", {"kind": "search", "rawInput": {}}, None, ["search"], (True, "")),
+            ("read path inside", {"kind": "read", "rawInput": {"path": "hello.txt"}}, None, ["read"], (True, "")),
+            ("edit free text is not a path", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "CodeContent": "x\n", "Description": "Editing..."}}, None, ["edit"], (True, "")),
+            ("search query is not a path", {"kind": "search", "rawInput": {"SearchPath": ".", "Query": "\\d+ 50%"}}, None, ["search"], (True, "")),
         ]
         for name, tool_call, allow_command, kinds, expected in hardening:
             with self.subTest(name):
                 self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
 
     def test_acp_path_dotdot_under_any_key(self):
-        """E1: '..' als Pfadsegment zählt auch unter fremden Schlüsseln, Freitext mit '...' bleibt erlaubt."""
+        """E1: '..' as a path segment counts under unknown keys too, free text with '...' stays allowed."""
         sandbox = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, sandbox, True)
         allowed = capture.acp_permission_allowed
         cases = [
-            ("read, ..-Pfad unter target", {"kind": "read", "rawInput": {"AbsolutePath": "hello.txt", "target": "sub/../../../../etc/passwd"}}, None, ["read"], (False, "path outside sandbox")),
-            ("search, TargetDirectories mit ..", {"kind": "search", "rawInput": {"TargetDirectories": ["sub/../../.."], "Query": "x"}}, None, ["search"], (False, "path outside sandbox")),
-            ("search, Includes mit ..", {"kind": "search", "rawInput": {"SearchPath": ".", "Includes": ["sub/../../../*"]}}, None, ["search"], (False, "path outside sandbox")),
-            ("edit, Freitext mit ... bleibt erlaubt", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "Description": "Editing... done"}}, None, ["edit"], (True, "")),
+            ("read, .. path under target", {"kind": "read", "rawInput": {"AbsolutePath": "hello.txt", "target": "sub/../../../../etc/passwd"}}, None, ["read"], (False, "path outside sandbox")),
+            ("search, TargetDirectories with ..", {"kind": "search", "rawInput": {"TargetDirectories": ["sub/../../.."], "Query": "x"}}, None, ["search"], (False, "path outside sandbox")),
+            ("search, Includes with ..", {"kind": "search", "rawInput": {"SearchPath": ".", "Includes": ["sub/../../../*"]}}, None, ["search"], (False, "path outside sandbox")),
+            ("edit, free text with ... stays allowed", {"kind": "edit", "rawInput": {"TargetFile": "hello.txt", "Description": "Editing... done"}}, None, ["edit"], (True, "")),
         ]
         for name, tool_call, allow_command, kinds, expected in cases:
             with self.subTest(name):
                 self.assertEqual(allowed(tool_call, allow_command, kinds, sandbox), expected)
 
     def test_acp_execute_command_and_keys(self):
-        """E2: Befehle auf jeder Ebene prüfen, bei execute nur bekannte Schlüssel auf oberster Ebene."""
+        """E2: Check commands at every level, for execute only known keys at the top level."""
         sandbox = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, sandbox, True)
         allowed = capture.acp_permission_allowed
         ex = ["execute"]
         cases = [
-            ("commandLine neben command", {"kind": "execute", "rawInput": {"command": "ls", "commandLine": "rm -rf /"}}, "ls", ex, (False, "command not allowed")),
-            ("command verschachtelt", {"kind": "execute", "rawInput": {"command": "ls", "opts": {"command": "rm x"}}}, "ls", ex, (False, "command not allowed")),
-            ("unbekannter Schlüssel bei execute", {"kind": "execute", "rawInput": {"command": "ls", "script": "x"}}, "ls", ex, (False, "unexpected key for execute")),
-            ("erlaubte Schlüssel bei execute", {"kind": "execute", "rawInput": {"CommandLine": "ls", "Cwd": sandbox, "SafeToAutoRun": True}}, "ls", ex, (True, "")),
+            ("commandLine next to command", {"kind": "execute", "rawInput": {"command": "ls", "commandLine": "rm -rf /"}}, "ls", ex, (False, "command not allowed")),
+            ("command nested", {"kind": "execute", "rawInput": {"command": "ls", "opts": {"command": "rm x"}}}, "ls", ex, (False, "command not allowed")),
+            ("unknown key for execute", {"kind": "execute", "rawInput": {"command": "ls", "script": "x"}}, "ls", ex, (False, "unexpected key for execute")),
+            ("allowed keys for execute", {"kind": "execute", "rawInput": {"CommandLine": "ls", "Cwd": sandbox, "SafeToAutoRun": True}}, "ls", ex, (True, "")),
         ]
         for name, tool_call, allow_command, kinds, expected in cases:
             with self.subTest(name):
@@ -861,7 +861,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
 
     def test_run_all_rejects_tag_and_raw_dir(self):
-        # Sicherheitsnetz: Schlägt die Prüfung fehl, läuft nur ein Shim statt der echten claude-CLI.
+        # Safety net: if the check fails, only a shim runs instead of the real claude CLI.
         bindir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, bindir, True)
         os.symlink(sys.executable, os.path.join(bindir, "python3"))
@@ -876,7 +876,7 @@ class ProviderTests(unittest.TestCase):
                 res = subprocess.run(["bash", script, "claude", *args], capture_output=True, text=True,
                                      timeout=30, env=env)
                 self.assertEqual(res.returncode, 2)
-                self.assertIn("--tag/--raw-dir nicht mit run_all.sh", res.stderr)
+                self.assertIn("--tag/--raw-dir not allowed with run_all.sh", res.stderr)
         self.assertFalse(os.path.exists(shim + ".called"))
 
     def test_agy_is_tool_step(self):
@@ -893,7 +893,7 @@ class ProviderTests(unittest.TestCase):
                   "expect", "expect_early", "expect_error_result", "resume_of", "interrupt_after_first"]
         for name, scn in self.scns.items():
             for f in fields:
-                self.assertIn(f, scn, f"{name} fehlt {f}")
+                self.assertIn(f, scn, f"{name} lacks {f}")
             for key, val in scn["expect"].items():
                 self.assertIsInstance(val, list, f"{name}.expect.{key}")
         self.assertEqual(self.scns["resume_2"]["resume_of"], "resume_1")

@@ -1,11 +1,11 @@
 #!/bin/bash
-# Führt alle Szenarien eines Providers aus (siehe README.md).
-# Aufruf: run_all.sh PROVIDER [--only a,b] [weitere capture.py-Argumente, z.B. --model X]
+# Runs all scenarios of a provider (see README.md).
+# Usage: run_all.sh PROVIDER [--only a,b] [further capture.py arguments, e.g. --model X]
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PROVIDER="${1:-}"
 if [ -z "$PROVIDER" ]; then
-  echo "Aufruf: run_all.sh PROVIDER [--only a,b] [--model X] [--budget-cap X]" >&2
+  echo "Usage: run_all.sh PROVIDER [--only a,b] [--model X] [--budget-cap X]" >&2
   exit 2
 fi
 shift
@@ -14,14 +14,14 @@ PASS=()
 BUDGET_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --tag|--tag=*|--raw-dir|--raw-dir=*) echo "--tag/--raw-dir nicht mit run_all.sh" >&2; exit 2;;
+    --tag|--tag=*|--raw-dir|--raw-dir=*) echo "--tag/--raw-dir not allowed with run_all.sh" >&2; exit 2;;
     --only) ONLY="$2"; shift 2;;
     --budget-cap) BUDGET_OVERRIDE="$2"; PASS+=("$1" "$2"); shift 2;;
     *) PASS+=("$1"); shift;;
   esac
 done
 
-# Konfiguration über capture.load_config() lesen (Standardwerte inklusive).
+# Read the configuration via capture.load_config() (defaults included).
 cfg_get() {
   python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import capture; print(capture.load_config()[sys.argv[2]])' "$DIR" "$1"
 }
@@ -29,7 +29,7 @@ MAX_ATTEMPTS="$(cfg_get max_attempts)"
 CAP="$(cfg_get budget_cap_usd)"
 if [ -n "$BUDGET_OVERRIDE" ]; then CAP="$BUDGET_OVERRIDE"; fi
 
-# Kosten eines Laufs aus dem Schluss-meta der Roh-Datei lesen (0, wenn keine vorhanden).
+# Read the cost of a run from the final meta record of the raw file (0 if there is none).
 cost_of() {
   python3 -I -c '
 import json, sys
@@ -63,7 +63,7 @@ for scn in $SCENARIOS; do
     case ",$ONLY," in *",$scn,"*) ;; *) continue;; esac
   fi
   if [ "$scn" = "resume_2" ] && [ "$RESUME1_RC" != "0" ]; then
-    ROWS="$ROWS$scn | 0 | - | - (übersprungen: resume_1 nicht mit 0)\n"
+    ROWS="$ROWS$scn | 0 | - | - (skipped: resume_1 did not exit 0)\n"
     continue
   fi
   attempts=0
@@ -80,25 +80,25 @@ for scn in $SCENARIOS; do
     if [ "$rc" = "8" ]; then ABORT="AUTH"; break; fi
     if over_budget; then break; fi
     case "$rc" in 3|4|5) ;; *) break;; esac
-    # ask_user und thinking: ein fehlender Marker ist ein Befund, keine Wiederholung.
+    # ask_user and thinking: a missing marker is a finding, not a reason to retry.
     if { [ "$scn" = "ask_user" ] || [ "$scn" = "thinking" ]; } && [ "$rc" = "4" ]; then break; fi
   done
   if [ "$scn" = "resume_1" ]; then RESUME1_RC="$rc"; fi
   ROWS="$ROWS$scn | $attempts | $rc | $row_cost\n"
   if [ -n "$ABORT" ]; then break; fi
   if over_budget; then
-    echo "BUDGET-STOPP bei $TOTAL USD (Kappe $CAP USD)" >&2
+    echo "BUDGET STOP at $TOTAL USD (cap $CAP USD)" >&2
     break
   fi
 done
 
 echo ""
-printf "Szenario | Versuche | Exit | cost_usd\n"
+printf "Scenario | Attempts | Exit | cost_usd\n"
 printf "%b" "$ROWS"
-echo "Gesamtsumme: $TOTAL USD (Kappe: $CAP USD, 0 = aus)"
-if [ "$ABORT" = "AUTH" ]; then echo "AUTH: agy acp --login bzw. agy-Anmeldung nötig" >&2; exit 8; fi
+echo "Total: $TOTAL USD (cap: $CAP USD, 0 = off)"
+if [ "$ABORT" = "AUTH" ]; then echo "AUTH: agy acp --login or agy sign-in required" >&2; exit 8; fi
 if [ -n "$ABORT" ]; then
-  echo "ABBRUCH: $ABORT (Exit 6), Lauf gestoppt."
+  echo "ABORT: $ABORT (exit 6), run stopped."
   exit 6
 fi
 exit 0

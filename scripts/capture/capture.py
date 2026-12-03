@@ -568,6 +568,7 @@ class AcpSession:
         self.found: "set[str]" = set()
         self.flags: "set[int]" = set()
         self.interrupted = False
+        self.killed = False
         self.session_id = None
 
     def _send(self, obj: dict) -> None:
@@ -632,6 +633,10 @@ class AcpSession:
         if note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted:
             self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
             self.interrupted = True
+        if note["method"] == "session/update" and update.get("sessionUpdate") == "tool_call" and self.scn["kill_after_first_tool_s"] and not self.killed:
+            time.sleep(self.scn["kill_after_first_tool_s"])
+            _kill_group(self.proc)
+            self.killed = True
 
     def check(self, kind: str, expect_early: bool) -> bool:
         if kind == "timeout":
@@ -686,7 +691,7 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
 
 
 def _acp_info(s: AcpSession) -> dict:
-    return {"found_markers": s.found, "session_id": s.session_id, "cost_usd": None, "killed": False}
+    return {"found_markers": s.found, "session_id": s.session_id, "cost_usd": None, "killed": s.killed}
 
 
 def _snap():

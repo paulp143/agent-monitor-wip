@@ -3,6 +3,8 @@ import io
 import json
 import os
 import shutil
+import stat
+import sys
 import tempfile
 import time
 import unittest
@@ -49,12 +51,47 @@ class CoreTests(unittest.TestCase):
 
     def test_hang_times_out_and_kills(self):
         start = time.monotonic()
-        rc = self._run("--scenario", "hang", "--timeout", "3")
+        with mock.patch.object(capture, "TERM_GRACE_S", 0.5):
+            rc = self._run("--scenario", "hang", "--timeout", "3")
         elapsed = time.monotonic() - start
         self.assertEqual(rc, 3)
         recs = _read_records(os.path.join(self.raw, "selftest", "hang.ndjson"))
         self.assertIn(recs[-1]["line"]["terminate"]["how"], ("sigterm", "sigkill"))
-        self.assertLess(elapsed, 20)
+        self.assertLess(elapsed, 8)
+
+    def test_tee_file_is_owner_only(self):
+        path = os.path.join(self.raw, "perm", "x.ndjson")
+        tee = capture.Tee(path, time.monotonic())
+        tee.write("meta", {"k": 1})
+        tee.close()
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_tee_write_after_close_is_noop(self):
+        tee = capture.Tee(os.path.join(self.raw, "late.ndjson"), time.monotonic())
+        tee.close()
+        tee.write("out", "late line")  # darf nicht werfen (späte Reader-Threads)
+
+    def test_main_harness_exception_cleans_up(self):
+        pids: "list[int]" = []
+
+        def boom(proc, *args, **kwargs):
+            pids.append(proc.pid)
+            raise RuntimeError("boom")
+
+        with mock.patch.object(capture, "build_argv", return_value=[sys.executable, "-I", capture.FAKE_CLI, "hang"]), \
+                mock.patch.object(capture, "_version", return_value="x"), \
+                mock.patch.object(capture, "_snap", return_value=("", {})), \
+                mock.patch.object(capture, "run_claude", side_effect=boom), \
+                mock.patch.object(capture, "TERM_GRACE_S", 0.5):
+            rc = capture.main(["--provider", "claude", "--scenario", "text", "--raw-dir", self.raw,
+                               "--timeout", "5", "--tag", "selftest_exc"])
+        self.assertEqual(rc, capture.EXIT_HARNESS_ERROR)
+        recs = _read_records(os.path.join(self.raw, "claude", "text__selftest_exc.ndjson"))
+        self.assertEqual(recs[-1]["line"]["script_exit"], 7)
+        self.assertTrue(any(r["dir"] == "meta" and "harness_exception" in r["line"] for r in recs))
+        self.assertEqual(len(pids), 1)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(pids[0], 0)
 
     def test_crash_records_exit_code(self):
         rc = self._run("--scenario", "crash")
@@ -93,6 +130,7 @@ class CoreTests(unittest.TestCase):
     def test_pick_exit_precedence(self):
         self.assertEqual(capture.pick_exit({4, 3}), 3)
         self.assertEqual(capture.pick_exit({6, 5}), 6)
+        self.assertEqual(capture.pick_exit({7, 4}), 7)
         self.assertEqual(capture.pick_exit(set()), 0)
 
 

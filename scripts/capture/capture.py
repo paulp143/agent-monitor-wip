@@ -23,9 +23,10 @@ RAW_ROOT = "/private/tmp/claude-NNN/s/000000000000/scratchpad/s0-raw"
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = str(pathlib.Path(HERE).parents[1])
 FAKE_CLI = os.path.join(HERE, "fake_cli.py")
-EXIT_OK, EXIT_GUARD, EXIT_TIMEOUT, EXIT_MARKER_MISSING, EXIT_EARLY, EXIT_REPO_DIRTY = 0, 2, 3, 4, 5, 6
-EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # erster zutreffender gewinnt
+EXIT_OK, EXIT_GUARD, EXIT_TIMEOUT, EXIT_MARKER_MISSING, EXIT_EARLY, EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR = 0, 2, 3, 4, 5, 6, 7
+EXIT_PRECEDENCE = [EXIT_REPO_DIRTY, EXIT_HARNESS_ERROR, EXIT_GUARD, EXIT_TIMEOUT, EXIT_EARLY, EXIT_MARKER_MISSING, EXIT_OK]  # erster zutreffender gewinnt
 IDLE_TIMEOUT_S = 45
+TERM_GRACE_S = 5
 NAME_RE = re.compile(r"^[a-z0-9_]+$")
 SEED_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SET_ENV_KEY_RE = re.compile(r"^CLAUDE_CODE_ENABLE_[A-Z_]+$")
@@ -45,18 +46,22 @@ class Tee:
 
     def __init__(self, path: str, t0: float):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self._f = open(path, "w", encoding="utf-8")
+        self._f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8")
         self._t0 = t0
         self._lock = threading.Lock()
+        self._closed = False
 
     def write(self, direction: str, line) -> None:
         rec = {"t": int((time.monotonic() - self._t0) * 1000), "dir": direction, "line": line}
         with self._lock:
+            if self._closed:
+                return
             self._f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             self._f.flush()
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
             self._f.close()
 
 
@@ -172,7 +177,7 @@ def terminate(proc: subprocess.Popen, already_killed: bool = False) -> dict:
             pass
         how = None
         try:
-            rc = _wait(proc, 5)
+            rc = _wait(proc, TERM_GRACE_S)
             how = "eof"
         except subprocess.TimeoutExpired:
             rc = None
@@ -183,7 +188,7 @@ def terminate(proc: subprocess.Popen, already_killed: bool = False) -> dict:
                     pass
                 how = name
                 try:
-                    rc = _wait(proc, 5) if sig != signal.SIGKILL else _wait(proc)
+                    rc = _wait(proc, TERM_GRACE_S) if sig != signal.SIGKILL else _wait(proc)
                     break
                 except subprocess.TimeoutExpired:
                     continue
@@ -308,12 +313,18 @@ def run_selftest(args) -> int:
                 flags.add(EXIT_EARLY)
                 break
         term_info = terminate(proc)
-    for t in readers:
-        t.join(2)
-    _close_pipes(proc)
+    _finish(proc, readers)
     tee.write("meta", {"terminate": term_info, "duration_ms": int((time.monotonic() - t0) * 1000), "script_exit": pick_exit(flags)})
     tee.close()
     return pick_exit(flags)
+
+
+def _finish(proc: subprocess.Popen, readers: "list[threading.Thread]") -> None:
+    _kill_group(proc)
+    for t in readers:
+        t.join(2)
+    if not any(t.is_alive() for t in readers):
+        _close_pipes(proc)
 
 
 def _close_pipes(proc: subprocess.Popen) -> None:
@@ -800,17 +811,22 @@ def main(argv: "list[str] | None" = None) -> int:
     q: queue.Queue = queue.Queue()
     readers = start_readers(proc, q, tee, out_dir="a2c" if acp else "out")
     deadline = time.monotonic() + effective_timeout(args.timeout, cfg)
-    if provider == "claude":
-        run_flags, info = run_claude(proc, q, tee, scn, sandbox, policy, args, deadline)
-    elif provider == "agy-stream":
-        run_flags, info = run_agy_stream(proc, q, tee, scn, deadline)
-    else:
-        run_flags, info = run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline)
-    flags |= run_flags
-    term = terminate(proc, already_killed=info["killed"])
-    for t in readers:
-        t.join(2)
-    _close_pipes(proc)
+    info = {"found_markers": set(), "session_id": None, "cost_usd": None, "killed": False}
+    try:
+        if provider == "claude":
+            run_flags, info = run_claude(proc, q, tee, scn, sandbox, policy, args, deadline)
+        elif provider == "agy-stream":
+            run_flags, info = run_agy_stream(proc, q, tee, scn, deadline)
+        else:
+            run_flags, info = run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline)
+        flags |= run_flags
+    except Exception as e:  # Harness-Fehler: Prozess trotzdem sauber abräumen (finally unten)
+        tee.write("meta", {"harness_exception": f"{type(e).__name__}: {e}"})
+        flags.add(EXIT_HARNESS_ERROR)
+        info = {"found_markers": set(), "session_id": None, "cost_usd": None, "killed": False}
+    finally:
+        term = terminate(proc, already_killed=info["killed"])
+        _finish(proc, readers)
 
     snap_after = _snap()
     if snap_before != snap_after:

@@ -639,6 +639,7 @@ class AcpSession:
         self.interrupted = False
         self.killed = False
         self.session_id = None
+        self.prompt_pending = False
 
     def _send(self, obj: dict) -> None:
         send(self.proc, obj, self.tee, direction="c2a")
@@ -647,7 +648,15 @@ class AcpSession:
         rid = self.next_id
         self.next_id += 1
         self.pending[rid] = method
-        self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        self.prompt_pending = method == "session/prompt"
+        try:
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            return self._wait_for(rid)
+        finally:
+            if method == "session/prompt":
+                self.prompt_pending = False
+
+    def _wait_for(self, rid: int):
         while True:
             ev = next_event(self.q, self.deadline, IDLE_TIMEOUT_S)
             if ev is None:
@@ -710,7 +719,9 @@ class AcpSession:
         if note["method"] == "session/update" and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
             fields = {k: v for k, v in update.items() if k != "sessionUpdate"}
             self.tool_calls.setdefault(update.get("toolCallId"), {}).update(fields)
-        if note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted:
+        if (note["method"] == "session/update" and self.scn["interrupt_after_first"] and not self.interrupted
+                and self.session_id and self.prompt_pending
+                and update.get("sessionUpdate") in ("agent_message_chunk", "agent_thought_chunk")):
             self._send({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.session_id}})
             self.interrupted = True
         if note["method"] == "session/update" and update.get("sessionUpdate") == "tool_call" and self.scn["kill_after_first_tool_s"] and not self.killed:

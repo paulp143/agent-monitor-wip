@@ -18,6 +18,22 @@ def _read_records(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
+class _StubStdin:
+    def __init__(self):
+        self.written = []
+
+    def write(self, s):
+        self.written.append(s)
+
+    def flush(self):
+        pass
+
+
+class _StubProc:
+    def __init__(self):
+        self.stdin = _StubStdin()
+
+
 class CoreTests(unittest.TestCase):
     def setUp(self):
         self.raw = tempfile.mkdtemp()
@@ -262,21 +278,7 @@ class ProviderTests(unittest.TestCase):
         tee_path = os.path.join(raw_dir, "answer.ndjson")
         tee = capture.Tee(tee_path, time.monotonic())
 
-        class _Stdin:
-            def __init__(self):
-                self.written = []
-
-            def write(self, s):
-                self.written.append(s)
-
-            def flush(self):
-                pass
-
-        class _Proc:
-            def __init__(self):
-                self.stdin = _Stdin()
-
-        proc = _Proc()
+        proc = _StubProc()
         s = capture.AcpSession(proc, None, tee, self.scns["permission_allow"], "allow", time.monotonic() + 60, sandbox)
 
         def perm(params):
@@ -324,6 +326,28 @@ class ProviderTests(unittest.TestCase):
 
     def test_markers_acp_method_wins(self):
         self.assertEqual(capture.markers_acp({"id": 1, "method": "session/update"}, {1: "initialize"}), {"session/update"})
+
+    def test_acp_cancel_only_during_prompt(self):
+        raw_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, raw_dir, True)
+        tee = capture.Tee(os.path.join(raw_dir, "cancel.ndjson"), time.monotonic())
+        proc = _StubProc()
+        s = capture.AcpSession(proc, None, tee, self.scns["cancel"], "none", time.monotonic() + 60, raw_dir)
+
+        def note(kind):
+            return {"jsonrpc": "2.0", "method": "session/update",
+                    "params": {"sessionId": "s-1", "update": {"sessionUpdate": kind}}}
+
+        s.session_id = "s-1"
+        s._notify(note("agent_message_chunk"))  # kein Prompt läuft
+        s.prompt_pending = True
+        s._notify(note("tool_call"))  # falscher Update-Typ
+        self.assertEqual(proc.stdin.written, [])
+        s._notify(note("agent_message_chunk"))
+        tee.close()
+        sent = [json.loads(line) for line in proc.stdin.written]
+        self.assertEqual([m["method"] for m in sent], ["session/cancel"])
+        self.assertEqual(sent[0]["params"], {"sessionId": "s-1"})
 
     def test_acp_is_auth_error(self):
         self.assertTrue(capture.acp_is_auth_error({"message": "Authentication required"}))

@@ -151,6 +151,16 @@ class FakeCliTests(unittest.TestCase):
             self.assertEqual(flags, {capture.EXIT_AUTH})
             self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
             self.assertEqual(info["exit"], capture.EXIT_AUTH)
+        with self.subTest("auth bei initialize"):
+            flags, info, recs, _, _ = run_fake("agy-acp", "acp_auth_init", "text")
+            self.assertEqual(flags, {capture.EXIT_AUTH})
+            self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
+            self.assertEqual(info["exit"], capture.EXIT_AUTH)
+        with self.subTest("auth bei session/load"):
+            flags, info, recs, _, _ = run_fake("agy-acp", "acp_auth_load", "resume_2", resume_id="s-1")
+            self.assertEqual(flags, {capture.EXIT_AUTH})
+            self.assertTrue(any(r["dir"] == "meta" and r["line"].get("auth_required") for r in recs))
+            self.assertEqual(info["exit"], capture.EXIT_AUTH)
 
     def test_acp_kill_and_cancel(self):
         with self.subTest("kill"):

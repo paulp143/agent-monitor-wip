@@ -845,12 +845,21 @@ class AcpSession:
 def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
     s = AcpSession(proc, q, tee, scn, policy, deadline, sandbox)
     early = scn["expect_early"]
+
+    def auth_stop(kind: str, res) -> bool:
+        """Anmeldefehler bei einer Antwort: Exit 8 statt Exit 5. True, wenn der Lauf hier endet."""
+        if kind == "error" and acp_is_auth_error(res):
+            tee.write("meta", {"auth_required": True})
+            s.flags.add(EXIT_AUTH)
+            return True
+        return False
+
     kind, res = s.call("initialize", {
         "protocolVersion": 1,
         "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
         "clientInfo": {"name": "s0-capture", "title": "S0 Capture", "version": "0.1"},
     })
-    if not s.check(kind, early):
+    if auth_stop(kind, res) or not s.check(kind, early):
         return s.flags, _acp_info(s)
     caps = (res or {}).get("agentCapabilities") or {}
     if scn["resume_of"]:
@@ -863,12 +872,12 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
             s.flags.add(EXIT_GUARD)
             return s.flags, _acp_info(s)
         kind, res = s.call(method, {"sessionId": resume_id, "cwd": sandbox, "mcpServers": []})
+        if auth_stop(kind, res):
+            return s.flags, _acp_info(s)
         s.session_id = resume_id
     else:
         kind, res = s.call("session/new", {"cwd": sandbox, "mcpServers": []})
-        if kind == "error" and acp_is_auth_error(res):
-            tee.write("meta", {"auth_required": True})
-            s.flags.add(EXIT_AUTH)
+        if auth_stop(kind, res):
             return s.flags, _acp_info(s)
         if kind == "result":
             s.session_id = (res or {}).get("sessionId")
@@ -876,9 +885,7 @@ def run_agy_acp(proc, q, tee, scn, sandbox, policy, resume_id, deadline):
         return s.flags, _acp_info(s)
     for text in scn["prompts"]:
         kind, res = s.call("session/prompt", {"sessionId": s.session_id, "prompt": [{"type": "text", "text": text}]})
-        if kind == "error" and acp_is_auth_error(res):
-            tee.write("meta", {"auth_required": True})
-            s.flags.add(EXIT_AUTH)
+        if auth_stop(kind, res):
             break
         if not s.check(kind, early):
             break

@@ -5,7 +5,8 @@ Aufruf: python3 -I fake_cli.py MODUS [ARG]
 - Selbsttest: echo, hang, crash
 - agy acp: acp_happy, acp_permission, acp_prompt_error, acp_crash, acp_malformed, acp_auth, acp_kill,
   acp_hang (antwortet auf session/prompt nicht), acp_noload (initialize ohne loadSession),
-  acp_bad_notify (kaputte session/update-Notifications), acp_string_id (Antworten mit String-IDs)
+  acp_bad_notify (kaputte session/update-Notifications), acp_string_id (Antworten mit String-IDs),
+  acp_auth_init (initialize mit Anmeldefehler), acp_auth_load (session/load mit Anmeldefehler)
   (ARG bei acp_permission und acp_kill ist der Befehl, Standard "touch allowed.txt")
 - agy stream: agy_stream_happy, agy_stream_kill (Nicht-JSON-Eingabe: ERROR-Result, Exit 1),
   agy_stream_error (init, danach ERROR-Result)
@@ -132,6 +133,9 @@ def acp_main(mode, extra):
         if method is None or rid is None:
             continue  # Antworten und Notifications (z. B. session/cancel) bleiben unbeantwortet
         if method == "initialize":
+            if mode == "acp_auth_init":
+                reply(rid, error={"code": -32000, "message": "Authentication required"})
+                continue
             caps = {} if mode == "acp_noload" else {"loadSession": True}
             reply(rid, {"protocolVersion": 1, "agentCapabilities": caps})
         elif method == "session/new":
@@ -141,6 +145,9 @@ def acp_main(mode, extra):
             update({"sessionUpdate": "available_commands_update", "availableCommands": []})
             reply(rid, {"sessionId": "s-1"})
         elif method == "session/load":
+            if mode == "acp_auth_load":
+                reply(rid, error={"code": -32000, "message": "Authentication required"})
+                continue
             reply(rid, {})
         elif method == "session/prompt":
             if not acp_prompt(mode, cmd, rid):

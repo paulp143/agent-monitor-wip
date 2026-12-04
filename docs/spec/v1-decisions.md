@@ -80,3 +80,5 @@ Opening the chat (`acknowledge`) clears the markers that the user has seen:
 - An open approval request and an open question are **not** cleared. They stay until they are answered.
 - A cancel that the user triggers counts as a turn end, not as an error.
 Reason: the marker is meant to show what still waits for the user. Failures that the user has already looked at do not need to stay visible.
+
+Amendment 2026-12-04: an error stays visible when a later turn ends normally; it is cleared by acknowledge or by a new user message. Refines D3.

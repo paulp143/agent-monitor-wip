@@ -160,6 +160,25 @@ extension ExecutableLocatorTests {
 }
 
 extension ExecutableLocatorTests {
+    @Test("a location found through the fallback login shell reports usedFallbackShell")
+    func locationReportsFallbackShell() async throws {
+        let directory = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(directory) }
+        let bin = directory + "/bin"
+        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: false)
+        let name = "amw-fake-\(UUID().uuidString.prefix(8))"
+        let expected = try makeExecutable(bin, name)
+        // The requested shell is not listed, so /bin/zsh runs. ZDOTDIR is empty, so no user profile is read.
+        let lookup = LoginShellLookup(
+            shellPath: directory + "/other/zsh",
+            environment: ["HOME": directory, "ZDOTDIR": directory, "PATH": bin + ":/usr/bin:/bin"],
+            workingDirectory: directory,
+            allowedShellsFile: try makeShellsFile(directory, [])
+        )
+        let locator = ExecutableLocator(searchDirectories: [], loginShell: lookup)
+        #expect(try await locator.locate(name) == ExecutableLocation(path: expected, source: .loginShell, usedFallbackShell: true))
+    }
+
     @Test("an unlisted shell resolves to /bin/zsh and is reported as fallback")
     func unlistedShellIsReportedAsFallback() throws {
         let directory = try Support.makeTemporaryDirectory()

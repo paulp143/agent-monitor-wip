@@ -361,6 +361,54 @@ struct ClaudeSessionTests {
         #expect(end.outcome == .failed)
     }
 
+    @Test("stop with a pending permission request cancels it, then publishes processExited with stopRequested")
+    func stopCancelsPendingPermission() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(cancelled)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        guard case .processExited(let exit) = snapshot.last else {
+            Issue.record("the last event is not processExited")
+            return
+        }
+        #expect(exit.stopRequested)
+    }
+
+    @Test("a failed respond write keeps the request pending: a retry writes again and does not resolve it")
+    func failedWriteKeepsRequestPending() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        // Closes its end of stdin before it prints the request, so every write to stdin fails with EPIPE.
+        let session = ClaudeSession(process: try Fake.launch("exec 0<&-; cat \"$1\"; sleep 1", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        let first = await attemptRespond(session, requestId)
+        let second = await attemptRespond(session, requestId)
+        let errors = [first, second].compactMap { $0 }
+        #expect(errors == [.writeFailed(errno: EPIPE), .writeFailed(errno: EPIPE)])
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        // The failed writes resolved nothing; the request was still pending at the exit.
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        #expect(events.snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(cancelled)])
+    }
+
     @Test("stop publishes stopRequested then processExited(stopRequested: true)")
     func stopPublishesStopRequested() async throws {
         let directory = try ProcessTestSupport.makeTemporaryDirectory()

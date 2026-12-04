@@ -277,6 +277,10 @@ class CoreTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo, True)
         other = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, other, True)
+        sibling = repo + "-sibling"
+        os.makedirs(sibling)
+        self.addCleanup(shutil.rmtree, sibling, True)
+        self.assertFalse(os.path.exists(home[:-1]))
         cases = [
             ("/", "root too broad"),
             ("/opt", "root too broad"),
@@ -285,10 +289,38 @@ class CoreTests(unittest.TestCase):
             (repo, "root is the repo or an ancestor of the repo"),
             (os.path.join(repo, "x"), "root lies inside the repo"),
             (os.path.join(other, "sb"), None),
+            (sibling, None),
+            (home[:-1], None),
         ]
         for path, expected in cases:
             with self.subTest(path=path):
                 self.assertEqual(capture.root_problem(path, repo, home), expected)
+
+    def test_root_problem_case_and_firmlink_variants(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+        x = os.path.join(repo, "x")
+        os.makedirs(x)
+        with self.subTest("case variant of repo"):
+            if not os.path.exists(x.upper()):
+                self.skipTest("case-sensitive filesystem")
+            self.assertEqual(capture.root_problem(x.upper(), repo, home), "root lies inside the repo")
+        with self.subTest("case variant of HOME"):
+            if not os.path.exists(home.upper()):
+                self.skipTest("case-sensitive filesystem")
+            self.assertEqual(capture.root_problem(home.upper(), repo, home), "root is HOME or an ancestor of HOME")
+        with self.subTest("firmlink of repo"):
+            fl = "/System/Volumes/Data" + os.path.realpath(repo)
+            if not os.path.exists(fl):
+                self.skipTest("no firmlink")
+            self.assertEqual(capture.root_problem(os.path.join(fl, "x"), repo, home), "root lies inside the repo")
+        with self.subTest("data volume roots are too broad"):
+            if not os.path.exists("/System/Volumes/Data"):
+                self.skipTest("no data volume")
+            self.assertEqual(capture.root_problem("/System/Volumes/Data", repo, home), "root too broad")
+            self.assertEqual(capture.root_problem("/System/Volumes/Data/opt", repo, home), "root too broad")
 
     def test_main_rejects_raw_dir_in_repo(self):
         raw = os.path.join(capture.REPO_ROOT, "tmp-raw-test")

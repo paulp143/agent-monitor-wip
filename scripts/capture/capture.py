@@ -35,28 +35,72 @@ def configured_root(env_name: str, leaf: str, environ: "dict[str, str] | None" =
     return os.path.abspath(os.path.expanduser(value))
 
 
+def _file_id(path: str) -> "tuple[int, int] | None":
+    """(st_dev, st_ino) of path, or None if it does not exist."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _ancestor_ids(path: str) -> "set[tuple[int, int]]":
+    """File ids of path (if it exists) and of every existing ancestor up to /."""
+    ids: "set[tuple[int, int]]" = set()
+    current = os.path.realpath(path)
+    while True:
+        fid = _file_id(current)
+        if fid is not None:
+            ids.add(fid)
+        parent = os.path.dirname(current)
+        if parent == current:
+            return ids
+        current = parent
+
+
+def _is_same_or_ancestor(a: str, b: str) -> bool:
+    """True if a is b or an ancestor of b.
+
+    Compares inode identity, so case variants and firmlinks (e.g. /System/Volumes/Data/...)
+    cannot bypass the check (data-volume roots are mapped by _strip_data_volume). Falls back to a realpath string comparison when a does not exist.
+    """
+    fid = _file_id(a)
+    if fid is not None:
+        return fid in _ancestor_ids(b)
+    ra, rb = os.path.realpath(a), os.path.realpath(b)
+    return rb == ra or rb.startswith(ra.rstrip(os.sep) + os.sep)
+
+
+_DATA_VOLUME = "/system/volumes/data"
+
+
+def _strip_data_volume(real: str) -> str:
+    """real without a leading /System/Volumes/Data firmlink prefix (matched case-insensitively)."""
+    low = real.lower()
+    if low == _DATA_VOLUME:
+        return os.sep
+    if low.startswith(_DATA_VOLUME + os.sep):
+        return real[len(_DATA_VOLUME):]
+    return real
+
+
 def root_problem(path: str, repo_root: str, home: str) -> "str | None":
     """Reason why path is unsafe as a sandbox or raw root, else None.
 
     Rejects: "/" itself, paths with fewer than 3 components (e.g. /opt),
     HOME itself or any ancestor of HOME, the repo itself, any ancestor of the repo,
-    and anything inside the repo. All comparisons use realpath.
+    and anything inside the repo. All comparisons use inode identity (falls back to realpath strings for paths that do not exist yet).
     """
     real = os.path.realpath(path)
-    parts = pathlib.PurePath(real).parts
-    if real == os.sep or len(parts) < 3:
+    logical = _strip_data_volume(real)
+    parts = pathlib.PurePath(logical).parts
+    if logical == os.sep or len(parts) < 3:
         return "root too broad"
-    rhome = os.path.realpath(home)
-    rrepo = os.path.realpath(repo_root)
-
-    def is_ancestor_or_same(a: str, b: str) -> bool:
-        return b == a or b.startswith(a.rstrip(os.sep) + os.sep)
-
-    if is_ancestor_or_same(real, rhome):
+    if _is_same_or_ancestor(real, home):
         return "root is HOME or an ancestor of HOME"
-    if is_ancestor_or_same(real, rrepo):
+    if _is_same_or_ancestor(real, repo_root):
         return "root is the repo or an ancestor of the repo"
-    if is_ancestor_or_same(rrepo, real):
+    if _is_same_or_ancestor(repo_root, real):
         return "root lies inside the repo"
     return None
 

@@ -180,8 +180,16 @@ class RedactTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, repo, True)
         other = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, other, True)
+        sibling = repo + "-sibling"
+        os.makedirs(sibling)
+        self.addCleanup(shutil.rmtree, sibling, True)
+        x = os.path.join(repo, "x")
+        os.makedirs(x)
         paths = ["/", "/opt", home, os.path.dirname(home), repo,
-                 os.path.join(repo, "x"), os.path.join(other, "sb")]
+                 os.path.join(repo, "x"), os.path.join(other, "sb"), sibling, x.upper()]
+        fl = "/System/Volumes/Data" + os.path.realpath(repo)
+        if os.path.exists(fl):
+            paths.append(os.path.join(fl, "x"))
         for path in paths:
             with self.subTest(path=path):
                 self.assertEqual(redact.root_problem(path, repo, home), capture.root_problem(path, repo, home))

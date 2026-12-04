@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import AgentMonitorCore
 
@@ -83,6 +84,26 @@ struct ClaudeSessionTests {
     }
 
     // MARK: T13 - permission responses
+
+    @Test("waitUntilFinished before start starts the session and returns after processExited")
+    func waitBeforeStartStartsAndReturns() async throws {
+        let session = ClaudeSession(process: try Fake.launch("exit 0", files: []), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        let finished = Mutex(false)
+        let waiting = Task {
+            await session.waitUntilFinished()
+            finished.withLock { $0 = true }
+        }
+        // Polls instead of awaiting, so a hang fails this test instead of blocking it.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !finished.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(finished.withLock { $0 })
+        await waiting.value
+        await events.finished()
+        #expect(events.snapshot.map(\.kind) == ["processStarted", "processExited"])
+    }
 
     @Test("send before start publishes processStarted before the userMessage")
     func sendBeforeStartPublishesProcessStartedFirst() async throws {

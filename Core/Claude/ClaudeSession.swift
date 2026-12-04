@@ -20,7 +20,7 @@ public enum ClaudeSessionError: Error, Sendable, Hashable {
 /// serial writer of its stdin, and the source of the `AgentEvent`s of the session.
 ///
 /// Callers subscribe first, then call `start()`, so that no subscriber misses `processStarted` or early output.
-/// `send(prompt:)`, `interrupt()` and `stop(_:)` start the session if it is not started yet. The session publishes `processExited`
+/// `send(prompt:)`, `interrupt()`, `stop(_:)` and `waitUntilFinished()` start the session if it is not started yet. The session publishes `processExited`
 /// last, after every pending request was resolved as cancelled, and then finishes all subscriber streams.
 /// Stdin stays open while a request is pending; only `stop(_:)` closes it.
 public final class ClaudeSession: Sendable {
@@ -179,8 +179,10 @@ public final class ClaudeSession: Sendable {
         return await process.stop(policy)
     }
 
-    /// Returns once `processExited` was published. Call only after `start()`.
+    /// Returns once `processExited` was published. Starts the session if it is not started yet, as `stop(_:)`
+    /// does; otherwise the wait would never end.
     public func waitUntilFinished() async {
+        start()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let done = state.withLock { state -> Bool in
                 if state.finished { return true }

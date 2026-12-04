@@ -15,10 +15,14 @@ public struct ExecutableLocation: Sendable, Hashable {
     /// Absolute path as found. Symlinks are deliberately not resolved so that CLI updates take effect.
     public let path: String
     public let source: Source
+    /// `true` if the path was found in a login shell that is not the account's shell (the requested shell is
+    /// not listed in /etc/shells, so `/bin/zsh` ran instead). Only set for `.loginShell`. Shown to the user.
+    public let usedFallbackShell: Bool
 
-    public init(path: String, source: Source) {
+    public init(path: String, source: Source, usedFallbackShell: Bool = false) {
         self.path = path
         self.source = source
+        self.usedFallbackShell = usedFallbackShell
     }
 }
 
@@ -84,7 +88,7 @@ public struct ExecutableLocator: Sendable {
             }
         }
         if let loginShell, let path = await loginShell.commandPath(for: name) {
-            return ExecutableLocation(path: path, source: .loginShell)
+            return ExecutableLocation(path: path, source: .loginShell, usedFallbackShell: loginShell.effectiveShell.isFallback)
         }
         throw .notFound(name)
     }
@@ -93,6 +97,19 @@ public struct ExecutableLocator: Sendable {
         !name.isEmpty && name != "." && name != ".." && name.unicodeScalars.allSatisfy { scalar in
             scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || "._-".unicodeScalars.contains(scalar))
         }
+    }
+}
+
+/// The shell that `LoginShellLookup` runs, and whether it is the fallback instead of the requested shell.
+public struct ResolvedShell: Sendable, Hashable {
+    /// Absolute path of the shell that is run.
+    public let path: String
+    /// `true` if `fallbackShell` runs because the requested shell is unsupported or not listed in the allowed shells.
+    public let isFallback: Bool
+
+    public init(path: String, isFallback: Bool) {
+        self.path = path
+        self.isFallback = isFallback
     }
 }
 
@@ -137,16 +154,26 @@ public struct LoginShellLookup: Sendable {
     /// `allowedShellsFile`; otherwise `fallbackShell`. A shell path planted elsewhere is never executed
     /// (defense in depth; see `standard(environment:)`).
     static func resolvedShell(_ shellPath: String, allowedShellsFile: String) -> String {
+        resolveShell(shellPath, allowedShellsFile: allowedShellsFile).path
+    }
+
+    /// The shell that is run for `shellPath`, with the fallback flag (see `resolvedShell`).
+    public var effectiveShell: ResolvedShell {
+        Self.resolveShell(shellPath, allowedShellsFile: allowedShellsFile)
+    }
+
+    static func resolveShell(_ shellPath: String, allowedShellsFile: String) -> ResolvedShell {
+        let fallback = ResolvedShell(path: fallbackShell, isFallback: true)
         let name = (shellPath as NSString).lastPathComponent
         guard shellPath.hasPrefix("/"), supportedShells.contains(name),
               let contents = try? String(contentsOfFile: allowedShellsFile, encoding: .utf8) else {
-            return fallbackShell
+            return fallback
         }
         let listed = contents.split(whereSeparator: \.isNewline).contains { line in
             let entry = line.trimmingCharacters(in: .whitespaces)
             return !entry.hasPrefix("#") && entry == shellPath
         }
-        return listed ? shellPath : fallbackShell
+        return listed ? ResolvedShell(path: shellPath, isFallback: false) : fallback
     }
 
     /// Absolute path from `command -v` if it is an executable file; otherwise `nil` (also on timeout).

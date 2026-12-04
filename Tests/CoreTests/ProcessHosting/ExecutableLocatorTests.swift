@@ -158,3 +158,26 @@ extension ExecutableLocatorTests {
         #expect(try await locator.locate(name) == ExecutableLocation(path: expected, source: .searchDirectory))
     }
 }
+
+extension ExecutableLocatorTests {
+    @Test("an unlisted shell resolves to /bin/zsh and is reported as fallback")
+    func unlistedShellIsReportedAsFallback() throws {
+        let directory = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(directory) }
+        let listed = directory + "/bin/zsh"
+        let shells = try makeShellsFile(directory, [listed])
+        let unlisted = LoginShellLookup(
+            shellPath: directory + "/other/zsh", environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(unlisted.effectiveShell == ResolvedShell(path: "/bin/zsh", isFallback: true))
+        // Even when the requested shell is /bin/zsh itself, an unlisted shell is still a fallback.
+        let unlistedZsh = LoginShellLookup(
+            shellPath: "/bin/zsh", environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(unlistedZsh.effectiveShell == ResolvedShell(path: "/bin/zsh", isFallback: true))
+        let listedLookup = LoginShellLookup(
+            shellPath: listed, environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(listedLookup.effectiveShell == ResolvedShell(path: listed, isFallback: false))
+    }
+}

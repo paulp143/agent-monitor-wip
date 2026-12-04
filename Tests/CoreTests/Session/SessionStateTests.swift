@@ -223,6 +223,30 @@ struct SessionStateTurnTests {
         #expect(state.status == .idle)
     }
 
+    @Test("acknowledge after a failed turn gives idle (D12)")
+    func acknowledgeFailedTurnGivesIdle() {
+        var state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.failed)])
+        #expect(state.status == .needsYou(.error))
+        state.acknowledge()
+        #expect(state.status == .idle)
+    }
+
+    @Test("acknowledge after a failed launch is not needs-you (D12)")
+    func acknowledgeFailedLaunchIsNotNeedsYou() {
+        var state = SessionState.reduce([launched, .launchFailed(LaunchFailure(message: "m"))])
+        #expect(state.status == .needsYou(.error))
+        state.acknowledge()
+        #expect(state.status == .stopped)
+    }
+
+    @Test("acknowledge does not clear an open question (D12)")
+    func acknowledgeKeepsQuestion() {
+        var state = SessionState.reduce(started + [question("q1")])
+        state.acknowledge()
+        #expect(state.status == .needsYou(.question))
+        #expect(state.pendingRequests.count == 1)
+    }
+
     @Test("acknowledge clears a crash of a stopped session, which becomes stopped")
     func acknowledgeClearsCrash() {
         var state = SessionState.restored(status: .needsYou(.crashed), cliSessionId: nil)

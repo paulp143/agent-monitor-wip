@@ -172,7 +172,8 @@ public enum SessionLogReader {
         }
     }
 
-    private static func readAll(_ descriptor: Int32) throws(StorageError) -> Data {
+    /// Reads a descriptor to its end. Shared with `MetadataFile`.
+    static func readAll(_ descriptor: Int32) throws(StorageError) -> Data {
         var data = Data()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {

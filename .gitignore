@@ -1,7 +1,7 @@
 __pycache__/
 *.pyc
 
-# Xcode und Build-Ausgaben
+# Xcode and build outputs
 .build/
 xcuserdata/
 *.xcuserstate
@@ -13,3 +13,9 @@ DerivedData/
 
 # Private working plans (kept in a separate local repo, never published)
 tasks/
+
+# Raw CLI recordings must never be committed; only redacted fixtures are allowed
+*.ndjson
+*.jsonl
+!Tests/Fixtures/**/*.ndjson
+!Tests/Fixtures/**/*.jsonl

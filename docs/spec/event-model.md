@@ -115,9 +115,9 @@ Restored sessions (D5): `SessionState.restored` maps every status to `stopped`, 
 
 ## Boundary between S2 and S4
 
-| S2 (this model) | S4 (Claude adapter) |
+| S2 (this model) | S4 (Claude adapter, see [claude-adapter.md](claude-adapter.md)) |
 |---|---|
-| all payloads, `AgentEvent` and its coding, record and line format, the reducer, metadata, contract tests for field sources | parsing `ProcessLine` into `JSONValue` once, mapping to `[AgentEvent]`, deriving `FileEdit` from Edit, MultiEdit and Write, `AskUserQuestion` to `question`, `TurnOutcome` from `is_error` and the interrupt the app sent, choosing `ToolResult.details`, unmapped Claude types to `unknown`, the stdin encoder |
+| all payloads, `AgentEvent` and its coding, record and line format, the reducer, metadata, contract tests for field sources | parsing `ProcessLine` into `JSONValue` once, mapping to `[AgentEvent]`, deriving `FileEdit` from Edit only (Write and MultiEdit: none until recorded), `AskUserQuestion` to `question`, `TurnOutcome` from `is_error` and the interrupt the app sent, choosing `ToolResult.details`, unmapped Claude types to `unknown`, the stdin encoder |
 
 S2 has no knowledge of `control_request`.
 

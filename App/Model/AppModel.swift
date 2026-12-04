@@ -11,14 +11,15 @@ struct UserFacingError: Error {
 /// The state the UI shows, and the commands it sends to `SessionStore`. Folds the store's updates into view state.
 ///
 /// Start order (S5): subscribe to `store.updates()` first, then `restore()`, so that no update is lost.
-/// Transcripts load on selection. A record that arrives for a loaded transcript is applied only if its sequence is
-/// newer than the loaded one.
+/// Transcripts load on selection into a `TranscriptFeed`, which buffers the records that arrive during the load and
+/// applies only those newer than the loaded log.
 @MainActor
 @Observable
 final class AppModel {
     private(set) var snapshots: [SessionID: SessionSnapshot] = [:]
     private(set) var groups: [ProjectGroup] = []
-    private(set) var transcripts: [SessionID: Transcript] = [:]
+    /// The chat of each session that was selected, loaded from its log and kept current by the live records.
+    private(set) var feeds: [SessionID: TranscriptFeed] = [:]
     /// The chat that is shown. Selecting a session acknowledges its turn end, error or crash (D12).
     var selection: SessionID? {
         didSet {
@@ -35,7 +36,6 @@ final class AppModel {
     var transientMessage: String?
 
     @ObservationIgnored private let store: SessionStore?
-    @ObservationIgnored private var loadedSequence: [SessionID: Int] = [:]
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var trigger = NotificationTrigger()
@@ -149,25 +149,20 @@ final class AppModel {
             }
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         case .record(let id, let sequence, let record):
-            guard var transcript = transcripts[id], sequence > (loadedSequence[id] ?? 0) else { return }
-            transcript.append(record)
-            transcripts[id] = transcript
-            loadedSequence[id] = sequence
+            feeds[id]?.receive(record, sequence: sequence)
         }
     }
 
+    /// Loads the log of a chat once. The feed buffers the live records that arrive during the load.
     private func loadTranscript(_ id: SessionID) {
-        guard transcripts[id] == nil, let store else { return }
+        guard let store else { return }
+        guard feeds[id, default: TranscriptFeed()].beginLoad() else { return }
         Task {
             do {
                 let loaded = try await store.transcript(id)
-                var transcript = Transcript()
-                for record in loaded.contents.records {
-                    transcript.append(record)
-                }
-                transcripts[id] = transcript
-                loadedSequence[id] = loaded.sequence
+                feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence)
             } catch {
+                feeds[id]?.failLoad()
                 transientMessage = Self.message(for: error)
             }
         }

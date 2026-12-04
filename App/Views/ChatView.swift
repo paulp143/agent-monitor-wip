@@ -46,7 +46,7 @@ struct ChatView: View {
 
     @ViewBuilder
     private var transcript: some View {
-        if let transcript = model.transcripts[snapshot.id] {
+        if let transcript = model.feeds[snapshot.id]?.transcript {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {

@@ -30,6 +30,18 @@ public struct SessionSnapshot: Sendable, Hashable, Identifiable {
             return false
         }
     }
+
+    /// True while a process of the session runs or is being started or stopped. Derived from `status`: `stopped` and
+    /// `needsYou(crashed)` have no process. `needsYou(error)` is not counted as live: a failed launch has no process,
+    /// and the status does not tell it apart from an error reported by a running process.
+    public var hasLiveProcess: Bool {
+        switch status {
+        case .starting, .running, .stopping, .idle, .needsYou(.turnEnded), .needsYou(.permission), .needsYou(.question):
+            return true
+        case .stopped, .needsYou(.crashed), .needsYou(.error):
+            return false
+        }
+    }
 }
 
 /// A change published by `SessionStore`. `sequence` counts the records of one session in this store instance,

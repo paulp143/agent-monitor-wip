@@ -20,10 +20,10 @@ struct SessionSidebar: View {
                                     newName = snapshot.metadata.name
                                     renaming = snapshot
                                 }
-                                if snapshot.status == .stopped || snapshot.status.needsYouReason == .crashed {
+                                if !snapshot.hasLiveProcess {
                                     Button("Fortsetzen") { model.resume(snapshot.id) }
                                 }
-                                if snapshot.status != .stopped && snapshot.status != .stopping {
+                                if snapshot.hasLiveProcess && snapshot.status != .stopping {
                                     Button("Stoppen") { model.stop(snapshot.id) }
                                 }
                             }

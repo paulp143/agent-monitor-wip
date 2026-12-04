@@ -92,4 +92,90 @@ struct ClaudeEventMapperTests {
             }
         }
     }
+
+    @Test("permission_allow control_request maps to permissionRequest with the tool_use id and is pending")
+    func permissionRequestIsPending() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let body = try #require(request["request"])
+        let requestId = try #require(request["request_id"]?.stringValue)
+        // Feed the lines up to the control_request only: the tool_result that follows would clear the entry.
+        var mapper = ClaudeEventMapper()
+        var events: [AgentEvent] = []
+        for line in try Self.processLines("permission_allow", "out") {
+            events += mapper.map(stdout: line)
+            if events.contains(where: { $0.kind == "permissionRequest" }) { break }
+        }
+        let permission = try #require(events.compactMap { event -> PermissionRequest? in
+            if case .permissionRequest(let value) = event { return value }
+            return nil
+        }.first)
+        #expect(permission.id == requestId)
+        #expect(permission.toolName == body["tool_name"]?.stringValue)
+        #expect(permission.toolCallId == body["tool_use_id"]?.stringValue)
+        #expect(permission.input == body["input"])
+        #expect(permission.description == body["description"]?.stringValue)
+        #expect(permission.suggestions == body["permission_suggestions"]?.arrayValue)
+        let pending = try #require(mapper.pendingRequests[requestId])
+        #expect(pending.kind == .permission)
+        #expect(pending.toolCallId == permission.toolCallId)
+        #expect(pending.input == body["input"])
+    }
+
+    @Test("a repeated request id gives no second pending entry, but the event is still emitted")
+    func repeatedRequestIdKeepsOnePendingEntry() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        let first = mapper.map(stdout: line)
+        let second = mapper.map(stdout: line)
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        #expect(mapper.pendingRequests.count == 1)
+    }
+
+    @Test("AskUserQuestion maps to question with options")
+    func askUserMapsToQuestion() throws {
+        let events = try Self.stdoutEvents("ask_user")
+        let question = try #require(events.compactMap { event -> UserQuestion? in
+            if case .question(let value) = event { return value }
+            return nil
+        }.first)
+        let request = try #require(try ClaudeFixture.outLines("ask_user").first {
+            $0["request"]?["tool_name"]?.stringValue == "AskUserQuestion"
+        })
+        #expect(question.id == request["request_id"]?.stringValue)
+        #expect(question.toolCallId == request["request"]?["tool_use_id"]?.stringValue)
+        let first = try #require(question.questions.first)
+        #expect(first.text == request["request"]?["input"]?["questions"]?[0]?["question"]?.stringValue)
+        #expect(first.multiSelect == false)
+        #expect(first.options.map(\.label) == ["Red", "Blue"])
+    }
+
+    @Test("a tool_result for the pending tool call clears it")
+    func toolResultClearsPendingRequest() throws {
+        var mapper = ClaudeEventMapper()
+        for line in try Self.processLines("permission_allow", "out") {
+            _ = mapper.map(stdout: line)
+        }
+        #expect(mapper.pendingRequests.isEmpty)
+    }
+
+    @Test("drainPending returns the pending requests and empties the mapper")
+    func drainPendingEmptiesTheMapper() throws {
+        var mapper = ClaudeEventMapper()
+        // Up to and including the control_request, before its tool_result.
+        for line in try Self.processLines("permission_allow", "out") {
+            _ = mapper.map(stdout: line)
+            if mapper.pendingRequests.isEmpty == false { break }
+        }
+        let drained = mapper.drainPending()
+        #expect(drained.count == 1)
+        #expect(drained.first?.kind == .permission)
+        #expect(mapper.pendingRequests.isEmpty)
+        #expect(mapper.drainPending().isEmpty)
+    }
 }

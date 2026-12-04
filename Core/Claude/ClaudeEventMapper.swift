@@ -12,7 +12,23 @@ public struct ClaudeEventMapper: Sendable {
     /// Tool name by tool call id, learned from `tool_use` blocks. Used to choose `ToolResult.details`.
     private var toolNames: [String: String] = [:]
 
+    /// Requests that Claude waits on, by request id. Added by `control_request`, removed by a `tool_result` of the
+    /// same tool call or by the caller (`removePending`, `drainPending`).
+    public private(set) var pendingRequests: [String: ClaudePendingRequest] = [:]
+
     public init() {}
+
+    /// Removes and returns the pending request with this id, if there is one.
+    public mutating func removePending(_ id: String) -> ClaudePendingRequest? {
+        pendingRequests.removeValue(forKey: id)
+    }
+
+    /// Removes and returns all pending requests, sorted by request id.
+    public mutating func drainPending() -> [ClaudePendingRequest] {
+        let drained = pendingRequests.values.sorted { $0.id < $1.id }
+        pendingRequests = [:]
+        return drained
+    }
 
     /// Maps one stdout line. Returns the events in order; a line can give several.
     public mutating func map(stdout line: ProcessLine) -> [AgentEvent] {
@@ -39,6 +55,8 @@ public struct ClaudeEventMapper: Sendable {
             return mapAssistant(value)
         case "user":
             return mapUser(value)
+        case "control_request":
+            return mapControlRequest(value)
         default:
             return [unknown(value)]
         }
@@ -116,6 +134,61 @@ public struct ClaudeEventMapper: Sendable {
         return events
     }
 
+    /// `can_use_tool` becomes a question (AskUserQuestion with parsable questions) or a permission request.
+    /// Other subtypes and requests without a tool name stay unknown (OPEN-2).
+    private mutating func mapControlRequest(_ value: JSONValue) -> [AgentEvent] {
+        guard value["request"]?["subtype"]?.stringValue == "can_use_tool",
+              let requestId = value["request_id"]?.stringValue,
+              let request = value["request"],
+              let toolName = request["tool_name"]?.stringValue
+        else { return [unknown(value)] }
+        let toolCallId = request["tool_use_id"]?.stringValue
+        let input = request["input"] ?? .object([:])
+        if toolName == "AskUserQuestion", let questions = Self.questions(input) {
+            remember(ClaudePendingRequest(id: requestId, kind: .question, toolCallId: toolCallId, input: input))
+            return [.question(UserQuestion(id: requestId, toolCallId: toolCallId, questions: questions))]
+        }
+        remember(ClaudePendingRequest(id: requestId, kind: .permission, toolCallId: toolCallId, input: input))
+        return [.permissionRequest(PermissionRequest(
+            id: requestId,
+            toolName: toolName,
+            toolCallId: toolCallId,
+            input: input,
+            description: request["description"]?.stringValue,
+            suggestions: request["permission_suggestions"]?.arrayValue ?? []
+        ))]
+    }
+
+    /// A repeated request id keeps the first entry.
+    private mutating func remember(_ request: ClaudePendingRequest) {
+        if pendingRequests[request.id] == nil {
+            pendingRequests[request.id] = request
+        }
+    }
+
+    /// The questions of an AskUserQuestion input, or `nil` if any part does not have the expected shape.
+    static func questions(_ input: JSONValue) -> [Question]? {
+        guard let items = input["questions"]?.arrayValue, !items.isEmpty else { return nil }
+        var questions: [Question] = []
+        for item in items {
+            guard let text = item["question"]?.stringValue,
+                  let optionValues = item["options"]?.arrayValue
+            else { return nil }
+            var options: [QuestionOption] = []
+            for option in optionValues {
+                guard let label = option["label"]?.stringValue else { return nil }
+                options.append(QuestionOption(label: label, description: option["description"]?.stringValue))
+            }
+            questions.append(Question(
+                text: text,
+                header: item["header"]?.stringValue,
+                multiSelect: item["multiSelect"]?.boolValue ?? false,
+                options: options
+            ))
+        }
+        return questions
+    }
+
     private mutating func mapUser(_ value: JSONValue) -> [AgentEvent] {
         let parent = value["parent_tool_use_id"]?.stringValue
         var events: [AgentEvent] = []
@@ -126,6 +199,8 @@ public struct ClaudeEventMapper: Sendable {
                     events.append(unknown(value))
                     continue
                 }
+                // A result ends the request of its tool call, if Claude is still waiting on one.
+                pendingRequests = pendingRequests.filter { $0.value.toolCallId != id }
                 events.append(.toolResult(ToolResult(
                     toolCallId: id,
                     content: block["content"] ?? .null,
@@ -145,5 +220,28 @@ public struct ClaudeEventMapper: Sendable {
             }
         }
         return events
+    }
+}
+
+/// A request that Claude waits on: a permission decision or an answer to a question.
+public struct ClaudePendingRequest: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable {
+        case permission
+        case question
+    }
+
+    /// `control_request.request_id`.
+    public let id: String
+    public let kind: Kind
+    /// `request.tool_use_id`, the id of the tool call that waits.
+    public let toolCallId: String?
+    /// The original tool input, needed to answer a question.
+    public let input: JSONValue
+
+    public init(id: String, kind: Kind, toolCallId: String?, input: JSONValue) {
+        self.id = id
+        self.kind = kind
+        self.toolCallId = toolCallId
+        self.input = input
     }
 }

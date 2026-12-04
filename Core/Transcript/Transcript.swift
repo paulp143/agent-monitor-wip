@@ -13,7 +13,7 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
     case question(id: Int, question: UserQuestion, resolution: RequestResolution?, superseded: Bool)
     case turnEnd(id: Int, end: TurnEnd)
     case error(id: Int, message: String)
-    case lifecycle(id: Int, text: String)
+    case lifecycle(id: Int, code: LifecycleNoticeCode)
     /// Consecutive stderr and unknown events.
     case diagnostics(id: Int, lines: [String])
 
@@ -74,12 +74,12 @@ public struct Transcript: Sendable, Hashable {
         case .stderr(let line):
             appendDiagnostics(line.text)
         case .processStarted:
-            add { .lifecycle(id: $0, text: "Process started") }
+            add { .lifecycle(id: $0, code: .processStarted) }
         case .stopRequested:
-            add { .lifecycle(id: $0, text: "Stop requested") }
+            add { .lifecycle(id: $0, code: .stopRequested) }
         case .processExited:
             supersedeUnresolvedRequests()
-            add { .lifecycle(id: $0, text: "Process exited") }
+            add { .lifecycle(id: $0, code: .processExited) }
         case .launchFailed(let failure):
             add { .error(id: $0, message: failure.message) }
         case .unknown(let unknown):

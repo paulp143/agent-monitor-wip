@@ -89,4 +89,21 @@ struct TranscriptTests {
         let transcript = fold([.userMessage(UserMessage(text: "a")), .assistantText(AssistantText(text: "b"))])
         #expect(transcript.items.map(\.id) == [1, 2])
     }
+
+    @Test("each lifecycle event becomes an item with its notice code")
+    func lifecycleNoticeCodes() {
+        let exit = ProcessExit(termination: .exited(code: 0), stopRequested: false, stopStage: nil)
+        let transcript = fold([.processStarted(ProcessStart()), .stopRequested, .processExited(exit)])
+
+        #expect(transcript.items == [
+            .lifecycle(id: 1, code: .processStarted),
+            .lifecycle(id: 2, code: .stopRequested),
+            .lifecycle(id: 3, code: .processExited),
+        ])
+    }
+
+    @Test("the lifecycle notice codes have stable raw values")
+    func lifecycleNoticeCodeRawValues() {
+        #expect(LifecycleNoticeCode.allCases.map(\.rawValue) == ["processStarted", "stopRequested", "processExited"])
+    }
 }

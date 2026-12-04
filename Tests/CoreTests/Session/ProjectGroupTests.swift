@@ -9,7 +9,8 @@ struct ProjectGroupTests {
             metadata: SessionMetadata(project: project, agentKind: .claude, createdAt: Date(timeIntervalSince1970: createdAt)),
             status: .idle,
             pendingRequests: [],
-            usedFallbackShell: false
+            usedFallbackShell: false,
+            hasLiveProcess: true
         )
     }
 

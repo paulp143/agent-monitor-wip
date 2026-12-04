@@ -6,12 +6,17 @@ public struct SessionSnapshot: Sendable, Hashable, Identifiable {
     public var status: SessionStatus
     public var pendingRequests: [PendingRequest]
     public var usedFallbackShell: Bool
+    /// True while a process of the session runs or is being started. Stored by `SessionStore`, not derived from
+    /// `status`: a live process can report `needsYou(error)`, and a failed launch has no process.
+    public var hasLiveProcess: Bool
 
-    public init(metadata: SessionMetadata, status: SessionStatus, pendingRequests: [PendingRequest], usedFallbackShell: Bool) {
+    public init(metadata: SessionMetadata, status: SessionStatus, pendingRequests: [PendingRequest],
+                usedFallbackShell: Bool, hasLiveProcess: Bool) {
         self.metadata = metadata
         self.status = status
         self.pendingRequests = pendingRequests
         self.usedFallbackShell = usedFallbackShell
+        self.hasLiveProcess = hasLiveProcess
     }
 
     public var id: SessionID { metadata.id }
@@ -31,17 +36,6 @@ public struct SessionSnapshot: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// True while a process of the session runs or is being started or stopped. Derived from `status`: `stopped` and
-    /// `needsYou(crashed)` have no process. `needsYou(error)` is not counted as live: a failed launch has no process,
-    /// and the status does not tell it apart from an error reported by a running process.
-    public var hasLiveProcess: Bool {
-        switch status {
-        case .starting, .running, .stopping, .idle, .needsYou(.turnEnded), .needsYou(.permission), .needsYou(.question):
-            return true
-        case .stopped, .needsYou(.crashed), .needsYou(.error):
-            return false
-        }
-    }
 }
 
 /// A change published by `SessionStore`. `sequence` counts the records of one session in this store instance,

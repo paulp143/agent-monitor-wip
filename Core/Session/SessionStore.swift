@@ -138,7 +138,7 @@ public actor SessionStore {
         }
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)
         entries[id] = entry
-        broadcast.yield(.snapshot(snapshot(entry)))
+        // `launch` publishes the first snapshot, with the process already marked as live.
         await launch(LaunchRequest(project: project, newCliSessionId: pending), id: id)
         return id
     }
@@ -175,7 +175,7 @@ public actor SessionStore {
     /// Starts a stopped or crashed session again through its CLI id. Refused with `busy` while a process runs.
     public func resume(_ id: SessionID) async throws(SessionStoreError) {
         guard let entry = entries[id] else { throw .unknownSession(id) }
-        guard entry.handle == nil else { throw .busy(id) }
+        guard !snapshot(entry).hasLiveProcess else { throw .busy(id) }
         _ = try await startProcess(id)
     }
 
@@ -282,20 +282,24 @@ public actor SessionStore {
         return handle
     }
 
-    /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown.
+    /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown. The session is
+    /// live from the first snapshot of the launch until the launch has failed or the process handle is stored.
     private func launch(_ request: LaunchRequest, id: SessionID) async {
         guard let entry = entries[id] else { return }
         entry.launching = true
-        defer { entry.launching = false }
+        broadcast.yield(.snapshot(snapshot(entry)))
         let launched: LaunchedSession
         do {
             launched = try await launcher.launch(request)
         } catch {
+            entry.launching = false
             // The message can carry the launcher's error text, so it is redacted like every other event.
             let failure = LaunchFailure(message: "Claude could not be started: \(error)")
             record(redactor.redact(.launchFailed(failure)), in: entry)
             return
         }
+        // No suspension between clearing `launching` and storing the handle, so the session never looks dead here.
+        entry.launching = false
         entry.generation += 1
         let generation = entry.generation
         entry.handle = launched.handle
@@ -322,6 +326,7 @@ public actor SessionStore {
         guard let entry = entries[id], entry.generation == generation else { return }
         entry.handle = nil
         entry.pipeline = nil
+        broadcast.yield(.snapshot(snapshot(entry)))
     }
 
     /// One event, in one actor step: log, sequence, reduce, persist metadata if it changed, publish.
@@ -400,7 +405,8 @@ public actor SessionStore {
             metadata: entry.metadata,
             status: entry.state.status,
             pendingRequests: entry.state.pendingRequests,
-            usedFallbackShell: entry.usedFallbackShell
+            usedFallbackShell: entry.usedFallbackShell,
+            hasLiveProcess: entry.handle != nil || entry.launching
         )
     }
 

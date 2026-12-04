@@ -532,4 +532,44 @@ struct SessionStoreTests {
 
         #expect(try MetadataFile.read(id, in: fixture.directory).name == "Renamed")
     }
+
+    /// The last snapshot published for a session.
+    private func latestSnapshot(_ updates: [SessionUpdate], of id: SessionID) -> SessionSnapshot? {
+        for update in updates.reversed() {
+            if case .snapshot(let snapshot) = update, snapshot.id == id {
+                return snapshot
+            }
+        }
+        return nil
+    }
+
+    @Test("a live process that reports an error is still live")
+    func liveProcessWithErrorIsLive() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.agentError(AgentError(message: "model failed")))
+        try await fixture.updates.waitUntil { self.latestSnapshot($0, of: id)?.status == .needsYou(.error) }
+
+        let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
+        #expect(snapshot.status == .needsYou(.error))
+        #expect(snapshot.hasLiveProcess)
+    }
+
+    @Test("a session without a process after the process exited is not live")
+    func exitedProcessIsNotLive() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.agentError(AgentError(message: "model failed")))
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: .closeStdin)))
+        try await fixture.updates.waitUntil { self.latestSnapshot($0, of: id)?.hasLiveProcess == false }
+
+        let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
+        #expect(!snapshot.hasLiveProcess)
+    }
 }

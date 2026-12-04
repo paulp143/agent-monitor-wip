@@ -49,4 +49,30 @@ enum ClaudeFixture {
     static func outLines(_ name: String) throws -> [JSONValue] {
         try load(name).filter { $0.dir == "out" }.map(\.line)
     }
+
+    /// The JSON-object lines of a scenario, all directions, in file order. String lines (stderr) are skipped.
+    static func events(_ name: String) throws -> [JSONValue] {
+        try load(name).map(\.line).filter { $0.objectValue != nil }
+    }
+
+    /// The object lines of every scenario, each paired with its scenario name.
+    static func allEvents() throws -> [(scenario: String, event: JSONValue)] {
+        try scenarioNames.flatMap { name in
+            try events(name).map { (scenario: name, event: $0) }
+        }
+    }
+
+    /// The content blocks of an assistant event. Empty for any other event.
+    static func blocks(_ event: JSONValue) -> [JSONValue] {
+        event["message"]?["content"]?.arrayValue ?? []
+    }
+
+    /// The ids of all `tool_use` blocks that the assistant sent in these events.
+    static func toolUseIds(in events: [JSONValue]) -> [String] {
+        events
+            .filter { $0["type"]?.stringValue == "assistant" }
+            .flatMap(blocks)
+            .filter { $0["type"]?.stringValue == "tool_use" }
+            .compactMap { $0["id"]?.stringValue }
+    }
 }

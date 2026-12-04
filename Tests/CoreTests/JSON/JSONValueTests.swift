@@ -24,6 +24,12 @@ struct JSONValueTests {
         #expect(try parse("-7") == .integer(-7))
     }
 
+    @Test("a number is an integer when Int64 accepts it, so 1.0 is an integer and Int64.max plus one is a double")
+    func integralNumbersAreIntegers() throws {
+        #expect(try parse("1.0") == .integer(1))
+        #expect(try parse("18446744073709551615") == .double(Double(UInt64.max)))
+    }
+
     @Test("a boolean is never an integer")
     func booleanIsNotInteger() throws {
         #expect(try parse("true").int64Value == nil)

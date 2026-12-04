@@ -3,6 +3,8 @@ import Foundation
 /// A JSON value without `Any` or `NSNumber`.
 ///
 /// Integers and doubles are separate cases, so `0` stays an integer and `0.25` stays a double.
+/// The kind follows the value, not the spelling: `1.0`, `1e3` and `-0.0` decode as `.integer` because
+/// `Int64` accepts them, and an integer above `Int64.max` decodes as `.double`.
 /// Booleans are never integers. Used for all variable parts of agent events (tool input, output, details).
 public enum JSONValue: Sendable, Hashable {
     case null
@@ -15,6 +17,7 @@ public enum JSONValue: Sendable, Hashable {
 }
 
 /// Single-value Codable: decoding tries null, Bool, Int64, Double, String, array and object in this order.
+/// A number that Int64 accepts is an `.integer`, even if it is written as `1.0` or `1e3` (see the type doc).
 extension JSONValue: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()

@@ -8,6 +8,8 @@ Source of the types: `Core/JSON`, `Core/Events`, `Core/Session`, `Core/Persisten
 
 `JSONValue` is the only JSON type in Core. It has no `Any` and no `NSNumber`: integers and doubles are separate cases, and booleans are never integers. Variable parts of events (tool input and output, details, raw objects) are `JSONValue`.
 
+The kind of a number follows its value, not its spelling. A number that `Int64` accepts decodes as `.integer`, so `1.0`, `1e3` and `-0.0` become `.integer`. An integer above `Int64.max` decodes as `.double`. `0.25` stays `.double`.
+
 ## Session log format
 
 One record is one line in `<session-id>.jsonl` (D6):

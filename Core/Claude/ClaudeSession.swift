@@ -73,8 +73,8 @@ public final class ClaudeSession: Sendable {
         }
         guard begin else { return }
         events.yield(.processStarted(ProcessStart(resumedSessionId: resumedSessionId)))
-        Task { await self.runSender() }
-        Task { await self.runLifecycle() }
+        let sender = Task { await self.runSender() }
+        Task { await self.runLifecycle(sender: sender) }
     }
 
     /// Sends a user prompt. Publishes `userMessage` before the write, so it precedes Claude's output.
@@ -188,13 +188,17 @@ public final class ClaudeSession: Sendable {
 
     // MARK: - Tasks
 
-    /// Reads stdout and stderr to the end, then waits for the exit. Resolves the pending requests, publishes
-    /// `processExited`, and finishes the streams. Stdout and stderr are read while the process runs.
-    private func runLifecycle() async {
+    /// Reads stdout and stderr to the end, then waits for the exit. Stdout and stderr are read while the process
+    /// runs. After the exit, the queued writes are finished and the sender is awaited: a write that fails now (stdin
+    /// is closed) still reports its resolution, because `finishResponse` runs before anything below. Only then are
+    /// the remaining pending requests cancelled, `processExited` published, and the streams finished.
+    private func runLifecycle(sender: Task<Void, Never>) async {
         async let stdout: Void = consumeStdout()
         async let stderr: Void = consumeStderr()
         _ = await (stdout, stderr)
         let exit = await awaitExit()
+        jobs.finish()
+        await sender.value
         let drained = state.withLock { $0.mapper.drainPending() }
         for request in drained {
             events.yield(.requestResolved(RequestResolution(
@@ -202,7 +206,6 @@ public final class ClaudeSession: Sendable {
             )))
         }
         events.yield(.processExited(exit))
-        jobs.finish()
         events.finish()
         let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             state.finished = true

@@ -91,7 +91,7 @@ Transitions:
 | `toolResult` | as above; also removes the pending request with the same tool call id |
 | `permissionRequest`, `question` | alive, turn active; adds the request (a repeated id is ignored) |
 | `requestResolved` | removes the request with that id |
-| `turnEnded` | turn inactive; pending requests cleared; `failed` gives `error`, other outcomes give `turnEnded` |
+| `turnEnded` | turn inactive; pending requests cleared; `failed` gives `error`; other outcomes give `turnEnded`, but do not replace an existing `error` |
 | `agentError` | `error` (unless the process is not running) |
 | `stopRequested` | stopping (unless the process is not running) |
 | `processExited` | not running; `crashed` if the exit was not requested, otherwise cleared |
@@ -101,6 +101,8 @@ Transitions:
 Events after `processExited` change nothing, except that `sessionInfo` may still set the CLI session id.
 
 `acknowledge()` (the user opens the chat, D12): if no request is pending, `turnEnded`, `error` and `crashed` are cleared. Pending permissions and questions stay until they are answered. A cancel triggered by the user is a `turnEnded`, not an `error`.
+
+A user message also clears `error`. An `error` that was set before a normal turn end (`completed` or `interrupted`) therefore stays until `acknowledge()` or a new user message.
 
 Restored sessions (D5): `SessionState.restored` maps every status to `stopped`, except `needsYou(crashed)` and `needsYou(error)`, which are kept.
 

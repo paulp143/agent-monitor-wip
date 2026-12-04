@@ -46,12 +46,17 @@ public struct ExecutableLocator: Sendable {
     }
 
     /// Default for the app: `ProcessEnvironment.defaultSearchPath`, then the user's login shell.
+    ///
+    /// The shell comes from the user database (`getpwuid`), not from `$SHELL`: the environment of a GUI app
+    /// can be changed via `launchctl setenv`; the account's login shell cannot be changed without the user's
+    /// password (`chsh`), and only to a shell listed in /etc/shells. This is defense in depth, not protection
+    /// against a local attacker: code that can run as the user can also edit `~/.zprofile`, which `-l` reads.
     public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> ExecutableLocator {
         let home = environment["HOME"] ?? NSHomeDirectory()
         return ExecutableLocator(
             searchDirectories: ProcessEnvironment.defaultSearchPath(home: home),
             loginShell: LoginShellLookup(
-                shellPath: environment["SHELL"] ?? "/bin/zsh",
+                shellPath: LoginShellLookup.accountLoginShell() ?? LoginShellLookup.fallbackShell,
                 environment: ProcessEnvironment.make(base: environment, searchPath: ProcessEnvironment.defaultSearchPath(home: home))
             )
         )
@@ -88,26 +93,60 @@ public struct ExecutableLocator: Sendable {
 ///
 /// Runs with stdin closed and a hard time limit, because shell profiles can hang or prompt.
 public struct LoginShellLookup: Sendable {
-    /// Shells that understand `-l -c script name arg` POSIX-style. Others (e.g. fish) are replaced by `/bin/zsh`.
+    /// Shells that understand `-l -c script name arg` POSIX-style. Others (e.g. fish) are replaced by `fallbackShell`.
     public static let supportedShells: Set<String> = ["zsh", "bash", "sh", "ksh", "dash"]
+    /// Used when the requested shell is unsupported or not listed in the allowed-shells file.
+    public static let fallbackShell = "/bin/zsh"
 
     public var shellPath: String
     public var timeout: Duration
     public var environment: [String: String]
     public var workingDirectory: String
+    /// File listing the permitted login shells, one absolute path per line (`/etc/shells`). Injectable for tests.
+    public var allowedShellsFile: String
 
-    public init(shellPath: String, timeout: Duration = .seconds(5), environment: [String: String], workingDirectory: String = "/") {
+    public init(
+        shellPath: String,
+        timeout: Duration = .seconds(5),
+        environment: [String: String],
+        workingDirectory: String = "/",
+        allowedShellsFile: String = "/etc/shells"
+    ) {
         self.shellPath = shellPath
         self.timeout = timeout
         self.environment = environment
         self.workingDirectory = workingDirectory
+        self.allowedShellsFile = allowedShellsFile
+    }
+
+    /// The account's login shell from the user database, or `nil` if it cannot be read.
+    public static func accountLoginShell() -> String? {
+        guard let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell else { return nil }
+        let path = String(cString: shell)
+        return path.isEmpty ? nil : path
+    }
+
+    /// The shell that is actually run: `shellPath` only if it is absolute, has a supported name and is listed in
+    /// `allowedShellsFile`; otherwise `fallbackShell`. A shell path planted elsewhere is never executed
+    /// (defense in depth; see `standard(environment:)`).
+    static func resolvedShell(_ shellPath: String, allowedShellsFile: String) -> String {
+        let name = (shellPath as NSString).lastPathComponent
+        guard shellPath.hasPrefix("/"), supportedShells.contains(name),
+              let contents = try? String(contentsOfFile: allowedShellsFile, encoding: .utf8) else {
+            return fallbackShell
+        }
+        let listed = contents.split(whereSeparator: \.isNewline).contains { line in
+            let entry = line.trimmingCharacters(in: .whitespaces)
+            return !entry.hasPrefix("#") && entry == shellPath
+        }
+        return listed ? shellPath : fallbackShell
     }
 
     /// Absolute path from `command -v` if it is an executable file; otherwise `nil` (also on timeout).
+    /// An invalid name returns `nil` without starting any process.
     public func commandPath(for name: String) async -> String? {
         guard ExecutableLocator.isValidName(name) else { return nil }
-        let shellName = (shellPath as NSString).lastPathComponent
-        let shell = Self.supportedShells.contains(shellName) ? shellPath : "/bin/zsh"
+        let shell = Self.resolvedShell(shellPath, allowedShellsFile: allowedShellsFile)
         let configuration = ProcessLaunchConfiguration(
             executablePath: shell,
             arguments: ["-l", "-c", "command -v -- \"$1\"", "agent-monitor-whip-lookup", name],

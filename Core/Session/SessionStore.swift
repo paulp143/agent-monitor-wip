@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Synchronization
 
@@ -40,6 +41,8 @@ public actor SessionStore {
     private let clock: @Sendable () -> Date
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
+    /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
+    public private(set) var skippedOnRestore = 0
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
                 now: @escaping @Sendable () -> Date = { Date() }) {
@@ -57,8 +60,9 @@ public actor SessionStore {
     // MARK: - Commands
 
     /// Loads the metadata of every session (D5). A running or stopped session comes back `stopped`; `needsYou(crashed)`
-    /// and `needsYou(error)` are kept. A metadata file whose `id` differs from its file name is skipped. No process
-    /// starts. Throws `.storage` if a metadata file cannot be read; the sessions are then not loaded.
+    /// and `needsYou(error)` are kept. A metadata file that cannot be read or decoded (for example an orphan log
+    /// without metadata) or whose `id` differs from its file name is skipped, and counted in `skippedOnRestore`.
+    /// No process starts. Throws `.storage` only if the sessions folder cannot be listed.
     public func restore() throws(SessionStoreError) -> [SessionSnapshot] {
         let ids: [SessionID]
         do {
@@ -67,24 +71,31 @@ public actor SessionStore {
             throw .storage(error)
         }
         var restored: [SessionSnapshot] = []
+        var skipped = 0
         for id in ids {
             let metadata: SessionMetadata
             do {
                 metadata = try MetadataFile.read(id, in: directory)
             } catch {
-                throw .storage(error)
+                skipped += 1
+                continue
             }
-            guard metadata.id == id else { continue }
+            guard metadata.id == id else {
+                skipped += 1
+                continue
+            }
             let state = SessionState.restored(status: metadata.status, cliSessionId: metadata.cliSessionId)
             let entry = Entry(metadata: metadata, state: state, log: nil)
             entries[id] = entry
             restored.append(snapshot(entry))
         }
+        skippedOnRestore = skipped
         return restored
     }
 
-    /// Writes the metadata (status starting, `pendingCliSessionId` a fresh UUID), opens the log, and launches with
-    /// `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be written; nothing is launched then.
+    /// Opens the log, writes the metadata (status starting, `pendingCliSessionId` a fresh UUID; the log is removed again
+    /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
+    /// written; nothing is launched then.
     /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
     public func create(project: Project, name: String?) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
@@ -108,6 +119,8 @@ public actor SessionStore {
             try MetadataFile.write(metadata, in: directory)
         } catch {
             log.close()
+            // Best effort: without metadata the log is an orphan, which restore skips anyway.
+            _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
             throw .storage(error)
         }
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)

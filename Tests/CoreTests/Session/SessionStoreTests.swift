@@ -381,6 +381,34 @@ struct SessionStoreTests {
         #expect(snapshots.map(\.id) == [original])
     }
 
+    @Test("an orphan log without metadata does not block restore")
+    func orphanLogDoesNotBlockRestore() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let kept = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let orphan = SessionID()
+        #expect(FileManager.default.createFile(atPath: fixture.directory.logURL(for: orphan).path(percentEncoded: false), contents: Data()))
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [kept])
+        #expect(await fixture.store.skippedOnRestore == 1)
+    }
+
+    @Test("an undecodable metadata file does not block the others")
+    func undecodableMetadataDoesNotBlock() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let kept = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let broken = SessionID()
+        try Data("{ not json".utf8).write(to: fixture.directory.metadataURL(for: broken))
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [kept])
+        #expect(await fixture.store.skippedOnRestore == 1)
+    }
+
     @Test("resume without any cli id throws notResumable")
     func resumeWithoutIdIsNotResumable() async throws {
         let fixture = try makeFixture()

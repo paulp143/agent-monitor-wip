@@ -1,0 +1,59 @@
+# v1 decisions: agent-monitor-whip
+
+Supplements the intent ([../intent/agent-monitor-whip.md](../intent/agent-monitor-whip.md)). In case of contradiction this document applies, because it was later confirmed by the user (2026-12-03).
+
+## D1: Connecting the CLIs via a structured mode instead of a pseudo-terminal
+The app starts and hosts each agent itself as a child process and talks to it via stdin/stdout in structured mode (NDJSON). A pseudo-terminal does not exist. Hooks or configuration per tool are still not needed.
+- Claude Code: `claude -p --input-format stream-json --output-format stream-json`. Approvals run via `--permission-prompts host`.
+- Antigravity: `agy -p --input-format stream-json --output-format stream-json` or `agy acp` (Agent Client Protocol). Which of the two variants is chosen is decided by S0, based on where approvals arrive in a structured way.
+- The exact formats are verified and documented in S0, not assumed.
+
+## D2: Only agents that the app manages itself are visible
+v1 shows only agents that the app started or resumed. Agents that were started externally in the terminal are not visible.
+
+## D3: When an agent needs the user
+The status “needs you” (marker in the list and macOS notification) is triggered by:
+- an approval request
+- the end of a turn (the agent waits for input)
+- a crash or error (process ended unexpectedly or error event)
+- a question from the agent to the user, insofar as the CLI reports it in a structured way
+
+## D4: What a project is
+A project is the agent's working directory; its display name is the folder name. The user selects the folder when starting.
+
+## D5: Behavior when the app quits
+When quitting, the app stops all agents cleanly. At the next start they appear as paused and can be resumed via the CLI's resume function (`claude --resume <id>`, `agy --conversation <id>`).
+
+## D6: Storage
+- One JSONL file per session with the normalized events, plus metadata (name, project path, agent type, CLI session ID, status).
+- Storage location: `~/Library/Application Support/agent-monitor-whip/`.
+- Resumed via the session ID of the respective CLI.
+
+## D7: Auto rules
+- A rule consists of the tool name and optionally a glob pattern on command or path.
+- A rule applies per project or per agent type.
+- The only action of a rule is “allow”.
+- The blocklist is always checked first and wins: what is on it always asks.
+- S7 presents the content of the blocklist as a draft, and the user confirms it.
+
+## D8: Technical framework
+- From macOS 26, Swift/SwiftUI.
+- Xcode project with three targets: App, Core framework, tests. Built via `xcodebuild`.
+- No external dependencies.
+- No App Sandbox, because it prevents starting the CLIs.
+- Locally signed, no distribution via the App Store.
+
+## D9: Todos (2026-12-03)
+The chat view shows todos collapsibly, insofar as the respective CLI delivers them in a structured way, e.g. as an ACP-`plan` update for agy.
+Claude Code 2.1.318 has no todo tool in `-p`/stream-json mode; evidence in `docs/research/s0-findings.md`.
+For Claude, the todo area therefore stays empty until there is a source.
+
+## D10: Canonical project identity (2026-12-03, supplements D4)
+The project path is determined canonically via `realpath(3)`. Symlinks are resolved, so `/tmp/x` and `/private/tmp/x` are the same project. If the path does not exist, it is only normalized lexically.
+Reason: Claude Code and agy always report their working directory as a physical path.
+Persisted paths (D6) are not normalized again when loaded.
+
+## D11: Hardened Runtime from S3 (2026-12-03, supplements D8)
+The Hardened Runtime is switched on with S3 (`ENABLE_HARDENED_RUNTIME = YES`), the step in which the app starts agent processes for the first time.
+Starting child processes remains possible this way. Code injection via DYLD is blocked.
+Note: Agents inherit the TCC permissions of the app, therefore the app does not get Full Disk Access.

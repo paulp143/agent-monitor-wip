@@ -65,6 +65,32 @@ def configured_root(env_name: str, leaf: str, environ: "dict[str, str] | None" =
     return os.path.abspath(os.path.expanduser(value))
 
 
+def root_problem(path: str, repo_root: str, home: str) -> "str | None":
+    """Reason why path is unsafe as a sandbox or raw root, else None.
+
+    Rejects: "/" itself, paths with fewer than 3 components (e.g. /opt),
+    HOME itself or any ancestor of HOME, the repo itself, any ancestor of the repo,
+    and anything inside the repo. All comparisons use realpath.
+    """
+    real = os.path.realpath(path)
+    parts = pathlib.PurePath(real).parts
+    if real == os.sep or len(parts) < 3:
+        return "root too broad"
+    rhome = os.path.realpath(home)
+    rrepo = os.path.realpath(repo_root)
+
+    def is_ancestor_or_same(a: str, b: str) -> bool:
+        return b == a or b.startswith(a.rstrip(os.sep) + os.sep)
+
+    if is_ancestor_or_same(real, rhome):
+        return "root is HOME or an ancestor of HOME"
+    if is_ancestor_or_same(real, rrepo):
+        return "root is the repo or an ancestor of the repo"
+    if is_ancestor_or_same(rrepo, real):
+        return "root lies inside the repo"
+    return None
+
+
 def path_variants(root: str) -> "list[str]":
     """Spellings of a root path: as configured and physical (realpath), each with and without /private.
 

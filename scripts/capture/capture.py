@@ -35,6 +35,32 @@ def configured_root(env_name: str, leaf: str, environ: "dict[str, str] | None" =
     return os.path.abspath(os.path.expanduser(value))
 
 
+def root_problem(path: str, repo_root: str, home: str) -> "str | None":
+    """Reason why path is unsafe as a sandbox or raw root, else None.
+
+    Rejects: "/" itself, paths with fewer than 3 components (e.g. /opt),
+    HOME itself or any ancestor of HOME, the repo itself, any ancestor of the repo,
+    and anything inside the repo. All comparisons use realpath.
+    """
+    real = os.path.realpath(path)
+    parts = pathlib.PurePath(real).parts
+    if real == os.sep or len(parts) < 3:
+        return "root too broad"
+    rhome = os.path.realpath(home)
+    rrepo = os.path.realpath(repo_root)
+
+    def is_ancestor_or_same(a: str, b: str) -> bool:
+        return b == a or b.startswith(a.rstrip(os.sep) + os.sep)
+
+    if is_ancestor_or_same(real, rhome):
+        return "root is HOME or an ancestor of HOME"
+    if is_ancestor_or_same(real, rrepo):
+        return "root is the repo or an ancestor of the repo"
+    if is_ancestor_or_same(rrepo, real):
+        return "root lies inside the repo"
+    return None
+
+
 SANDBOX_ROOT = configured_root("S0_SANDBOX_ROOT", "s0-sandbox")
 RAW_ROOT = configured_root("S0_RAW_ROOT", "s0-raw")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -954,6 +980,15 @@ def _read_resume_id(raw_dir: str, provider: str) -> "str | None":
 
 def main(argv: "list[str] | None" = None) -> int:
     args = _parse_args(argv if argv is not None else sys.argv[1:])
+    home = os.path.expanduser("~")
+    p = root_problem(SANDBOX_ROOT, REPO_ROOT, home)
+    if p:
+        print(f"S0_SANDBOX_ROOT rejected: {p}", file=sys.stderr)
+        return EXIT_GUARD
+    p = root_problem(args.raw_dir, REPO_ROOT, home)
+    if p:
+        print(f"raw dir rejected: {p}", file=sys.stderr)
+        return EXIT_GUARD
     if args.tag is not None and not NAME_RE.fullmatch(args.tag):
         return EXIT_GUARD
     set_env = parse_set_env(args.set_env)

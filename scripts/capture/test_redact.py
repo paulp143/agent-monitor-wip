@@ -172,6 +172,20 @@ class RedactTests(unittest.TestCase):
             self.assertEqual(redact.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", env),
                              capture.configured_root("S0_SANDBOX_ROOT", "s0-sandbox", env))
 
+    def test_root_problem_matches_capture(self):
+        import capture
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        paths = ["/", "/opt", home, os.path.dirname(home), repo,
+                 os.path.join(repo, "x"), os.path.join(other, "sb")]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertEqual(redact.root_problem(path, repo, home), capture.root_problem(path, repo, home))
+
     def test_path_variants_add_and_strip_private(self):
         self.assertIn("/private/var/folders/ab/T/amw/s0-sandbox", redact.path_variants("/var/folders/ab/T/amw/s0-sandbox"))
         self.assertIn("/var/folders/ab/T/amw/s0-sandbox", redact.path_variants("/private/var/folders/ab/T/amw/s0-sandbox"))

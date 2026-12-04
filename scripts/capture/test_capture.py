@@ -270,6 +270,38 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(out["argv"][0], "claude")
         self.assertFalse(os.path.exists(os.path.join(self.raw, "claude")))
 
+    def test_root_problem_cases(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, repo, True)
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        cases = [
+            ("/", "root too broad"),
+            ("/opt", "root too broad"),
+            (home, "root is HOME or an ancestor of HOME"),
+            (os.path.dirname(home), "root is HOME or an ancestor of HOME"),
+            (repo, "root is the repo or an ancestor of the repo"),
+            (os.path.join(repo, "x"), "root lies inside the repo"),
+            (os.path.join(other, "sb"), None),
+        ]
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(capture.root_problem(path, repo, home), expected)
+
+    def test_main_rejects_raw_dir_in_repo(self):
+        raw = os.path.join(capture.REPO_ROOT, "tmp-raw-test")
+        self.addCleanup(shutil.rmtree, raw, True)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc = capture.main(
+                ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", raw]
+            )
+        self.assertEqual(rc, 2)
+        self.assertIn("raw dir rejected: root lies inside the repo", buf.getvalue())
+        self.assertFalse(os.path.exists(raw))
+
     def test_echo_roundtrip(self):
         rc = self._run("--scenario", "echo")
         self.assertEqual(rc, 0)

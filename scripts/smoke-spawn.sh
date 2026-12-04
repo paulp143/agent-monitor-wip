@@ -42,8 +42,19 @@ printf '%s\n' "$signature" >>"$LOG"
 grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' <<<"$signature" \
     || fail "hardened runtime flag missing in the code signature"
 
-entitlements="$(codesign --display --entitlements - --xml "$APP" 2>/dev/null || true)"
+# A failing codesign must fail the check: an empty result would otherwise pass the get-task-allow test.
+entitlements="$(codesign --display --entitlements - --xml "$APP" 2>>"$LOG")" || fail "codesign --entitlements failed"
 printf '%s\n' "$entitlements" >>"$LOG"
+# The single D11 entitlement must be present and true (positive check), so a silently empty, false or
+# wrong set is caught. Whitespace is removed because the XML layout of codesign's output may vary.
+entitlements_compact="$(tr -d '[:space:]' <<<"$entitlements")"
+[[ "$entitlements_compact" == *"<key>com.apple.security.cs.disable-library-validation</key><true/>"* ]] \
+    || fail "entitlement com.apple.security.cs.disable-library-validation missing or not true"
+# Release carries exactly one entitlement (D11).
+if [[ "$CONFIGURATION" == "Release" ]]; then
+    key_count="$(grep -o '<key>' <<<"$entitlements_compact" | wc -l | tr -d '[:space:]')"
+    [[ "$key_count" == "1" ]] || fail "Release build carries $key_count entitlements, expected exactly 1"
+fi
 # Release must not be debuggable: get-task-allow would re-enable DYLD_* injection (D11).
 if [[ "$CONFIGURATION" == "Release" && "$entitlements" == *"get-task-allow"* ]]; then
     fail "Release build carries com.apple.security.get-task-allow"

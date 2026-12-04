@@ -2,7 +2,8 @@
 
 Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy agents as child processes.
 - Goal and scope: [docs/intent/agent-monitor-whip.md](docs/intent/agent-monitor-whip.md)
-- Binding decisions D1–D11: [docs/spec/v1-decisions.md](docs/spec/v1-decisions.md). They take precedence over the intent where they conflict.
+- Binding decisions D1–D12: [docs/spec/v1-decisions.md](docs/spec/v1-decisions.md). They take precedence over the intent where they conflict.
+- Event model and session status (Core, protocol-neutral): [docs/spec/event-model.md](docs/spec/event-model.md)
 - CLI interfaces (created in S0): `docs/spec/cli-interfaces.md`
 
 ## Build and test
@@ -17,6 +18,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 - Before every commit, `scripts/build.sh && scripts/test.sh` must be green. Exception: a deliberately red test commit in the TDD flow when the plan calls for it.
 - The Python capture harness from S0 is independent of the app. Its tests: `python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v`.
 - D11 smoke check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh` build the app, check the hardened runtime flag (and no `get-task-allow` in Release) and spawn `/bin/echo` from a copy of the signed bundle via `--spawn-smoke`. Run both before committing changes to signing settings, `Config/`, `App/SpawnSmoke.swift` or `Core/ProcessHosting/`. CI does not run them yet (follow-up on feat/ci).
+- Fixture leak check: `scripts/check-fixtures.sh` (run by `scripts/test.sh`) checks `Tests/Fixtures/` for home and temp paths, e-mail addresses, unredacted UUIDs, the private deny list, probe file names and invalid JSON lines. Never loosen a pattern to make it pass.
 
 ## Module layout
 | Folder | Target | Contents |

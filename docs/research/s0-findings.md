@@ -106,6 +106,7 @@ Additionally in P-C2 (`pc2`): like permission_allow, without `control_request`. 
 - `tool_result`: `Bash`
 - `file_edit`: `Read`, then `Edit`. `hello.txt` then contains `hello there`.
 - `todo` (run with `--set-env CLAUDE_CODE_ENABLE_TASKS=1`, capture `todo__tasks_env.ndjson`): The env variable reached the process (`meta.set_env` and `env_keys` contain it). Nevertheless `init.tools` contains only `Task` and `TaskStop`, no `TodoWrite`, `TaskCreate`, `TaskUpdate` or `TaskList`. The only `tool_use` is `ToolSearch`. A todo/task call with `input` does not occur. Claude reports that it had no todo tool and found none. The scenario expectation (`assistant:tool_use`) is met only by `ToolSearch`.
+  Note (S2, 2026-12-04): `todo__tasks_env.ndjson` is no longer preserved. The D9 evidence is `todo.ndjson` (same finding: no todo tool in `init.tools`, only `ToolSearch`), accepted by the user as option (a).
 - `ask_user`: `AskUserQuestion`
 - `error_kill`: `Bash` with `sleep 30`. Claude blocked the command itself (`tool_result` with `is_error:true`, “Blocked: standalone sleep 30 ...”). The harness ended the process after 3 s with SIGKILL (`how: harness_sigkill`, exit -9).
 

@@ -7,7 +7,10 @@ import Synchronization
 ///
 /// - The child runs in its own process group (pgid == pid). Signals always go to the whole group.
 /// - stdin stays open until `closeStdin()` or `stop(_:)` closes it (S0: Claude aborts pending permission prompts otherwise).
-/// - stdout and stderr arrive separately as lines (`stdoutLines`, `stderrLines`). Each stream has exactly one consumer.
+/// - stdout and stderr arrive separately as lines (`stdoutLines`, `stderrLines`). Each stream supports exactly one
+///   consumer; a caller that needs the lines in several places must fan them out itself.
+/// - Both streams must be consumed for the whole lifetime of the process: they buffer without limit (only each
+///   line is capped by `maxLineBytes`), so an unread `stderrLines` grows memory for the whole session.
 /// - When the child exits, remaining group members are killed with `SIGKILL` before the child is reaped
 ///   (no orphans, no PID reuse). Then the host waits for EOF on the pipes, at most `outputDrainTimeout`.
 ///   Only then is the process reported as exited; by that time every line has been yielded.
@@ -15,8 +18,10 @@ public final class ChildProcess: Sendable {
     /// Process ID of the child, which is also the ID of its process group.
     public let pid: pid_t
     /// Lines from stdout. Finishes on EOF or when the pipe is force-closed after the process has exited.
+    /// Single consumer; must be read continuously (unbounded buffer).
     public let stdoutLines: AsyncStream<ProcessLine>
-    /// Lines from stderr, separate from stdout.
+    /// Lines from stderr, separate from stdout. Single consumer; must be read continuously even if unused
+    /// (unbounded buffer).
     public let stderrLines: AsyncStream<ProcessLine>
 
     private let stdin: StdinWriter
@@ -72,7 +77,9 @@ public final class ChildProcess: Sendable {
         state.withLock { $0.exit.map(ProcessState.exited) ?? .running }
     }
 
-    /// Writes `line` plus `\n` to stdin. Calls are written in call order.
+    /// Writes `line` plus `\n` to stdin. Lines are written in the order the calls reach the writer: ordering is only
+    /// guaranteed for serialized callers (one awaiting caller after the other). Concurrent fire-and-forget
+    /// `Task { try await send(...) }` calls can be reordered; a protocol adapter needs its own serial sender.
     /// - Throws: `ProcessIOError.invalidLine` if `line` contains `\n` (it would be several lines);
     ///   nothing is written in that case.
     public func send(line: String) async throws(ProcessIOError) {

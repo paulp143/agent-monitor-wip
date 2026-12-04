@@ -8,6 +8,8 @@ public enum ProcessEnvironment {
     /// Variables copied from the app's environment (PATH excluded), only when they are set.
     /// Proxy variables and `NODE_EXTRA_CA_CERTS` are included so agents work behind a corporate proxy
     /// (user decision 2026-12-04); proxy URLs may carry credentials and only go to agents the app starts.
+    /// Note: they only reach the agents if the app itself has them, e.g. when it was started from a shell or they were set via `launchctl setenv`.
+    /// An app started from Finder or the Dock gets launchd's environment, which usually has no proxy variables.
     public static let defaultAllowedKeys: Set<String> = [
         "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR",
         "LANG", "LC_ALL", "LC_CTYPE", "SSH_AUTH_SOCK",

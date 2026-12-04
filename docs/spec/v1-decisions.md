@@ -64,3 +64,12 @@ Amendment 2026-12-04 (user decision): the app has exactly one entitlement, `com.
 - Debug keeps `get-task-allow` for the debugger and sets `OTHER_CODE_SIGN_FLAGS = $(inherited) --options=runtime`, because Xcode leaves the runtime flag off for ad-hoc `-Onone` builds.
 - Rejected: `RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = YES` (Xcode injects `get-task-allow` with it), a development team (none configured), linking Core statically (structural change; the Debug debug dylib would still be rejected).
 - Check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh`.
+
+Amendment 2026-12-04 (S3 security review): known residual risk of `disable-library-validation`.
+- Risk: code running as the user can replace `Contents/Frameworks/AgentMonitorCore.framework` with any library. The app loads it on the next launch, because library validation is off, and with ad-hoc signing TCC identifies the app by the main binary's cdhash, which does not change (not verified experimentally). The injected code then inherits every TCC grant of the app, and so do all agents the app starts.
+- Until the app is team-signed: the app gets **no TCC grants at all** (no Full Disk Access, no Files and Folders, no Automation).
+- Do not run the app from `.build/` (build scripts overwrite it); this is not a security boundary — a user-owned copy in /Applications is equally replaceable.
+- Mitigation options (re-evaluated; both were rejected above for the initial setup):
+  - a free Apple personal team, which restores library validation with a Team ID and removes the entitlement
+  - linking Core statically into the app (the Debug debug dylib would still need the entitlement)
+- **Open (user decision pending):** which mitigation to adopt, and when.

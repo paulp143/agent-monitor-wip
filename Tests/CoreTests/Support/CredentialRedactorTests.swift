@@ -39,4 +39,29 @@ struct CredentialRedactorTests {
         let prompt = AgentEvent.userMessage(UserMessage(text: secretURL))
         #expect(redactor.redact(prompt) == prompt)
     }
+
+    @Test("an unknown event whose raw JSON has a proxy URL with credentials is stored without them")
+    func unknownPayloadRedacted() {
+        let redactor = CredentialRedactor(environment: ["HTTPS_PROXY": "http://bob:pass-word@proxy.example:3128"])
+        let raw: JSONValue = .object([
+            "type": .string("new_event"),
+            "detail": .object([
+                "url": .string("http://alice:hunter2@host.example/x"),
+                "list": .array([.string("via pass-word"), .integer(7), .null]),
+            ]),
+        ])
+        let event = AgentEvent.unknown(UnknownEvent(agentKind: nil, type: "new_event", raw: raw))
+
+        let redacted = redactor.redact(event)
+
+        #expect(redacted == .unknown(UnknownEvent(agentKind: nil, type: "new_event", raw: .object([
+            "type": .string("new_event"),
+            "detail": .object([
+                "url": .string("http://<redacted>@host.example/x"),
+                "list": .array([.string("via <redacted>"), .integer(7), .null]),
+            ]),
+        ]))))
+        #expect(!String(describing: redacted).contains("hunter2"))
+        #expect(!String(describing: redacted).contains("pass-word"))
+    }
 }

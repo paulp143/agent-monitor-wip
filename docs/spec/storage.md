@@ -36,7 +36,8 @@ process ends, including on a crash.
 `CredentialRedactor` is built from the same base environment that the children are started with, so every proxy secret a
 child can see is known. Before an event is logged or shown, the text of `stderr`, `agentError` and `launchFailed` has
 the URL userinfo replaced (`scheme://<redacted>@`) and every proxy user or password (raw and percent-decoded, at least
-4 characters) replaced with `<redacted>`.
+4 characters) replaced with `<redacted>`. The same applies to every string in the raw JSON of an `unknown` event (its
+keys are kept), so an unknown event cannot carry a credential into the log or the Diagnose view.
 
 Residual risk (S4 audit): credentials inside tool output (`toolResult`) are not redacted.
 

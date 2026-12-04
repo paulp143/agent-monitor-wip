@@ -35,7 +35,8 @@ public struct CredentialRedactor: Sendable, Hashable {
         return result
     }
 
-    /// Redacts the text of `stderr`, `agentError` and `launchFailed`. Every other event is returned unchanged.
+    /// Redacts the text of `stderr`, `agentError` and `launchFailed`, and every string in the raw JSON of `unknown`
+    /// (keys unchanged). Every other event is returned unchanged.
     public func redact(_ event: AgentEvent) -> AgentEvent {
         switch event {
         case .stderr(let line):
@@ -44,12 +45,30 @@ public struct CredentialRedactor: Sendable, Hashable {
             return .agentError(AgentError(message: redact(error.message), code: error.code))
         case .launchFailed(let failure):
             return .launchFailed(LaunchFailure(message: redact(failure.message)))
+        case .unknown(let unknown):
+            return .unknown(UnknownEvent(
+                agentKind: unknown.agentKind, type: unknown.type, raw: redactJSON(unknown.raw)
+            ))
         default:
             return event
         }
     }
 
     // MARK: - Helpers
+
+    /// Redacts every string leaf of a JSON tree. Numbers, booleans, null and object keys are unchanged.
+    private func redactJSON(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let text):
+            return .string(redact(text))
+        case .array(let items):
+            return .array(items.map { redactJSON($0) })
+        case .object(let members):
+            return .object(members.mapValues { redactJSON($0) })
+        case .null, .bool, .integer, .double:
+            return value
+        }
+    }
 
     /// The user and the password of the userinfo of `value`, if it has one.
     private static func userinfoParts(of value: String) -> [String] {

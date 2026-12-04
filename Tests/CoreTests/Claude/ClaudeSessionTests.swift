@@ -162,4 +162,71 @@ struct ClaudeSessionTests {
             try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
         }
     }
+
+    // MARK: T14 - interrupt, stop, order
+
+    @Test("interrupt writes the interrupt line and the next error result maps to interrupted")
+    func interruptGivesInterrupted() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("cancel")
+        let index = try #require(records.firstIndex { $0.dir == "in" && $0.line["request"]?["subtype"]?.stringValue == "interrupt" })
+        let before = try Fake.writeLines(try Fake.outTexts(records[..<index]), named: "before.ndjson", in: directory)
+        let after = try Fake.writeLines(try Fake.outTexts(records[(index + 1)...]), named: "after.ndjson", in: directory)
+        // Reads the interrupt line from stdin, echoes it to stderr, then emits the rest of the turn with its result.
+        let script = "cat \"$1\"; read -r line; printf '%s\\n' \"$line\" >&2; cat \"$2\"; exec cat >&2"
+        let session = ClaudeSession(process: try Fake.launch(script, files: [before, after]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await session.interrupt()
+        try await events.waitUntil { $0.contains { $0.kind == "turnEnded" } }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let end = try #require(ClaudeEventMapperTests.turnEnds(snapshot).first)
+        #expect(end.outcome == .interrupted)
+        let expectedLine = try ClaudeInput.interrupt(requestId: "amw-int-1").line()
+        #expect(Fake.stderrTexts(snapshot).first == expectedLine)
+    }
+
+    @Test("stop publishes stopRequested then processExited(stopRequested: true)")
+    func stopPublishesStopRequested() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "empty.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(snapshot.map(\.kind) == ["processStarted", "stopRequested", "processExited"])
+        guard case .processExited(let exit) = snapshot.last else {
+            Issue.record("the last event is not processExited")
+            return
+        }
+        #expect(exit.stopRequested)
+    }
+
+    @Test("100 sends enqueued one after another arrive in order")
+    func sendsArriveInOrder() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "empty.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        for index in 0..<100 {
+            try await session.send(prompt: "message \(index)")
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let texts = try Fake.stderrObjects(events.snapshot, type: "user").map { echoed -> String in
+            try #require(echoed["message"]?["content"]?[0]?["text"]?.stringValue)
+        }
+        #expect(texts == (0..<100).map { "message \($0)" })
+    }
 }

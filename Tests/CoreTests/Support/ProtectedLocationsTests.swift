@@ -69,6 +69,16 @@ struct ProtectedLocationsTests {
         #expect(!ProtectedLocations.isProtected(homePath + "/Projects/app", home: homePath))
     }
 
+    @Test("macOS special path prefixes are protected, because realpath(3) returns them unchanged")
+    func specialPrefixesProtected() {
+        let home = "/Users/example-home-that-does-not-exist"
+
+        #expect(ProtectedLocations.isProtected("/.nofollow" + home + "/Desktop", home: home))
+        #expect(ProtectedLocations.isProtected("/.resolve" + home + "/Documents/sub", home: home))
+        #expect(ProtectedLocations.isProtected("/.vol/1234/5678", home: home))
+        #expect(!ProtectedLocations.isProtected("/.volatile/app", home: home))
+    }
+
     @Test("the roots are the protected folders of the home folder and /Volumes")
     func rootList() {
         let roots = ProtectedLocations.roots(home: "/Users/example-home-that-does-not-exist")

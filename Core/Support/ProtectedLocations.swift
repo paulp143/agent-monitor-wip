@@ -12,8 +12,13 @@ public enum ProtectedLocations {
 
     /// True if `path` lies in one of the `roots(home:)`. `path` is canonicalized first, so a symlink into a protected
     /// folder is protected too. The comparison is by path component: `~/Desktopfoo` is not in `~/Desktop`.
+    /// Paths under `specialPrefixes` are reported as protected too: `realpath(3)` returns them unchanged, so the
+    /// protected folder behind them cannot be recognized, and the project is refused.
     public static func isProtected(_ path: String, home: String) -> Bool {
         let canonicalPath = canonical(path)
+        if specialPrefixes.contains(where: { canonicalPath == $0 || canonicalPath.hasPrefix($0 + "/") }) {
+            return true
+        }
         let rootComponents = roots(home: home).map { URL(filePath: $0, directoryHint: .isDirectory).pathComponents }
         // realpath(3) keeps the data volume prefix, so `/System/Volumes/Data/Users/x` must also match `/Users/x`.
         return [canonicalPath, withoutDataVolume(canonicalPath)].contains { candidate in
@@ -21,6 +26,9 @@ public enum ProtectedLocations {
             return rootComponents.contains { components.starts(with: $0) }
         }
     }
+
+    /// macOS special prefixes that `realpath(3)` does not resolve: `/.nofollow/`, `/.resolve/` and `/.vol/`.
+    private static let specialPrefixes = ["/.nofollow", "/.resolve", "/.vol"]
 
     private static let dataVolumePrefix = "/System/Volumes/Data"
 

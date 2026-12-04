@@ -5,7 +5,6 @@ import Synchronization
 public enum SessionStoreError: Error, Sendable, Hashable {
     case unknownSession(SessionID), notResumable(SessionID), busy(SessionID), notRunning(SessionID)
     case agent(String), storage(StorageError)
-    case unimplemented
 }
 
 /// Owns the sessions of the app: one pipeline per running process, the persisted metadata and logs, and the

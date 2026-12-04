@@ -37,8 +37,8 @@ public struct CredentialRedactor: Sendable, Hashable {
         return result
     }
 
-    /// Redacts the text of `stderr`, `agentError` and `launchFailed`, and every string in the raw JSON of `unknown`
-    /// (keys unchanged). Every other event is returned unchanged.
+    /// Redacts the text of `stderr`, `agentError` and `launchFailed`, the `type` of `unknown`, and every string in its
+    /// raw JSON (keys unchanged). Every other event is returned unchanged.
     public func redact(_ event: AgentEvent) -> AgentEvent {
         switch event {
         case .stderr(let line):
@@ -49,7 +49,7 @@ public struct CredentialRedactor: Sendable, Hashable {
             return .launchFailed(LaunchFailure(message: redact(failure.message)))
         case .unknown(let unknown):
             return .unknown(UnknownEvent(
-                agentKind: unknown.agentKind, type: unknown.type, raw: redactJSON(unknown.raw)
+                agentKind: unknown.agentKind, type: unknown.type.map { redact($0) }, raw: redactJSON(unknown.raw)
             ))
         default:
             return event

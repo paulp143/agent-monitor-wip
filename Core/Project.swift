@@ -50,7 +50,7 @@ public struct Project: Hashable, Identifiable, Sendable {
 }
 
 /// Only the path is stored, as a single string (D6).
-/// Decoding does not normalize it again (D10); it only checks that the path is absolute.
+/// Decoding does not normalize it again (D10); it only checks that the path is absolute and lexically normalized.
 extension Project: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -61,7 +61,21 @@ extension Project: Codable {
                 debugDescription: "Project path must be absolute: \(stored)"
             )
         }
+        guard !Self.isLexicallyUnnormalized(stored) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Project path is not normalized: \(stored)"
+            )
+        }
         self.path = stored
+    }
+
+    /// True if `init(directory:)` could never produce this path: a trailing slash (except `/`),
+    /// an empty component, or a `.` or `..` component.
+    private static func isLexicallyUnnormalized(_ path: String) -> Bool {
+        if path.count > 1, path.hasSuffix("/") { return true }
+        if path.contains("//") || path.contains("/./") || path.contains("/../") { return true }
+        return path.hasSuffix("/.") || path.hasSuffix("/..")
     }
 
     public func encode(to encoder: any Encoder) throws {

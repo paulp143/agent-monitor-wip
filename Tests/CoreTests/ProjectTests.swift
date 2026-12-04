@@ -18,8 +18,8 @@ struct ProjectTests {
 
     @Test("Display name is the folder name")
     func displayNameIsLastPathComponent() {
-        let project = Project(directory: URL(filePath: "\(missingRoot)/projects/agent-monitor-wip"))
-        #expect(project.displayName == "agent-monitor-wip")
+        let project = Project(directory: URL(filePath: "\(missingRoot)/projects/agent-monitor-whip"))
+        #expect(project.displayName == "agent-monitor-whip")
     }
 
     @Test("A trailing slash does not change the identity")
@@ -87,6 +87,21 @@ struct ProjectTests {
         let project = try JSONDecoder().decode(Project.self, from: Data(#""/tmp""#.utf8))
         #expect(project.path == "/tmp")
         #expect(project != Project(directory: URL(filePath: "/tmp")))
+    }
+
+    @Test("Decoding rejects stored paths that init(directory:) could never produce",
+          arguments: ["/a/", "/a//b", "/a/./b", "/a/../b", "/a/.", "/a/.."])
+    func decodingRejectsNonNormalizedPath(stored: String) throws {
+        let data = try JSONEncoder().encode(stored)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Project.self, from: data)
+        }
+    }
+
+    @Test("Decoding keeps normalized paths unchanged, including the root", arguments: ["/tmp", "/"])
+    func decodingKeepsNormalizedPath(stored: String) throws {
+        let data = try JSONEncoder().encode(stored)
+        #expect(try JSONDecoder().decode(Project.self, from: data).path == stored)
     }
 
     @Test("Decoding rejects relative and empty paths")

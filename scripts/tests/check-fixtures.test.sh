@@ -76,14 +76,55 @@ expect 0 "non-ndjson text file is only scanned for leaks, not parsed" "$tree"
 # Token-shaped strings are reported by pattern name only; the matched text must never appear on stderr.
 # The token below is a FAKE placeholder, not a real key.
 tree="$(new_tree)"
-printf '{"key": "sk-ant-FAKEFAKEFAKE0000"}\n' > "$tree/claude/token.ndjson"
+# Token strings are concatenated at runtime so the committed file holds no complete token-shaped literal.
+token="sk-""ant-FAKEFAKEFAKE0000"
+printf '{"key": "%s"}\n' "$token" > "$tree/claude/token.ndjson"
 cases=$((cases + 1))
 got=0
 stderr="$(AMW_DENY_FILE="$DENY" "$SCRIPT" "$tree" 2>&1 >/dev/null)" || got=$?
-if [[ "$got" != 1 || "$stderr" != *"API key"* || "$stderr" == *"sk-ant-FAKE"* ]]; then
+if [[ "$got" != 1 || "$stderr" != *"API key"* || "$stderr" == *"sk-""ant-FAKE"* ]]; then
     echo "FAIL: token-shaped string: expected exit 1 with pattern name 'API key' and no matched text, got exit $got" >&2
     failures=$((failures + 1))
 fi
+
+# expect_deny <expected exit> <description> <deny file> <file content>, written to claude/probe.txt
+expect_deny() {
+    local tree got=0
+    tree="$(new_tree)"
+    printf '%s\n' "$4" > "$tree/claude/probe.txt"
+    cases=$((cases + 1))
+    AMW_DENY_FILE="$3" "$SCRIPT" "$tree" >/dev/null 2>&1 || got=$?
+    if [[ "$got" != "$1" ]]; then
+        echo "FAIL: $2: expected exit $1, got $got" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+# T-F1a: a fake OAuth token is reported under its pattern name, and the matched text is not printed.
+tree="$(new_tree)"
+oauth="ya""29.FAKE00000000"
+printf '{"token": "%s"}\n' "$oauth" > "$tree/claude/oauth.ndjson"
+cases=$((cases + 1))
+got=0
+stderr="$(AMW_DENY_FILE="$DENY" "$SCRIPT" "$tree" 2>&1 >/dev/null)" || got=$?
+if [[ "$got" != 1 || "$stderr" != *"OAuth token"* || "$stderr" == *"ya""29.FAKE"* ]]; then
+    echo "FAIL: OAuth token: expected exit 1 with pattern name 'OAuth token' and no matched text, got exit $got" >&2
+    failures=$((failures + 1))
+fi
+
+# T-F1b, T-F1c: encoded home paths (dash form and percent-encoded form) are reported.
+expect_content 1 "encoded home path -Users-" '{"cwd": "-Users-exampleuser42-projects"}'
+expect_content 1 "encoded home path %2FUsers%2F" '{"cwd": "%2FUsers%2Fexampleuser42%2Fprojects"}'
+
+# T-F2a: a deny-list entry in upper case matches lower-case text (case-insensitive, as in redact.py).
+DENY_UPPER="$WORK/deny-upper.txt"
+printf 'EXAMPLEUPPERWORD\n' > "$DENY_UPPER"
+expect_deny 1 "deny-list entry is case-insensitive" "$DENY_UPPER" "text: exampleupperword"
+
+# T-F2b: a deny-list line that starts with '#' is a comment and is ignored.
+DENY_COMMENT="$WORK/deny-comment.txt"
+printf '# exampleprivateword\n' > "$DENY_COMMENT"
+expect_deny 0 "deny-list comment line is ignored" "$DENY_COMMENT" "# exampleprivateword"
 
 # A directory that cannot be read is a failed check (exit 2), not a clean result.
 tree="$(new_tree)"

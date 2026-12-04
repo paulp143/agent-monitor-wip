@@ -21,13 +21,15 @@ leaks=0
 PATTERNS=(
     "home path|/Users/"
     "home path|/home/[A-Za-z]"
+    "encoded home path|-Users-[A-Za-z0-9._-]+"
+    "encoded home path|%2[Ff]Users%2[Ff]"
     "temp path|/private/var/|/var/folders/|/private/tmp/"
     "e-mail address|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}"
     "unredacted UUID|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
     "numeric user id in temp name|claude-[0-9]{3,}"
     "API key|sk-ant-[A-Za-z0-9_-]{8,}"
     "OAuth token|ya29\.[A-Za-z0-9_-]{8,}"
-    "Google API key|AIza[0-9A-Za-z_-]{30,}"
+    "Google API key|AIza[0-9A-Za-z_-]{20,}"
 )
 
 for entry in "${PATTERNS[@]}"; do
@@ -50,10 +52,12 @@ for entry in "${PATTERNS[@]}"; do
     esac
 done
 
-# Deny list: literal matches, blank lines removed (an empty pattern would match every line).
+# Deny list: literal matches, case-insensitive. Blank lines and lines starting with "#" are not patterns
+# (an empty pattern would match every line). This follows redact.py (load_deny_file skips blank and "#" lines,
+# _literal_re is case-insensitive).
 if [[ -f "$DENY" ]]; then
     status=0
-    hits="$(grep -rInF -f <(grep -v '^[[:space:]]*$' "$DENY") "$DIR")" || status=$?
+    hits="$(grep -rIniF -f <(grep -v -e '^[[:space:]]*$' -e '^[[:space:]]*#' "$DENY") "$DIR")" || status=$?
     case "$status" in
         0)
             while IFS= read -r hit; do

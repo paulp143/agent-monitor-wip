@@ -39,8 +39,8 @@ if amw_lock_missed "$RUN_DIR"; then
     exit 75
 fi
 
-passed="$(grep -acE '^Test case .* passed' "$LOG" || true)"
-failed="$(grep -acE '^Test case .* failed' "$LOG" || true)"
+passed="$(amw_count_test_cases "$LOG" passed)"
+failed="$(amw_count_test_cases "$LOG" failed)"
 
 if [[ $status -ne 0 ]]; then
     echo "TEST FAILED (exit $status, $passed passed, $failed failed)" >&2

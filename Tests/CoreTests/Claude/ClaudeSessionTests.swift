@@ -457,8 +457,13 @@ struct ClaudeSessionTests {
         let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
         let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
         let requestId = try #require(records[end].line["request_id"]?.stringValue)
-        // Closes its end of stdin before it prints the request, so every write to stdin fails with EPIPE.
-        let session = ClaudeSession(process: try Fake.launch("exec 0<&-; cat \"$1\"; sleep 1", files: [out]), resumedSessionId: nil)
+        let marker = directory + "/responses-done"
+        // Closes its end of stdin before it prints the request, so every write to stdin fails with EPIPE. It stays
+        // alive until the test creates the marker file, which happens only after both responses have been attempted.
+        // Once the child has exited, a write reports requestNotPending or stdinClosed instead, so the child must not
+        // exit on a timer.
+        let script = "exec 0<&-; cat \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.01; done"
+        let session = ClaudeSession(process: try Fake.launch(script, files: [out, marker]), resumedSessionId: nil)
         let events = EventCollector(session.subscribe())
         session.start()
         try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
@@ -466,6 +471,7 @@ struct ClaudeSessionTests {
         let second = await attemptRespond(session, requestId)
         let errors = [first, second].compactMap { $0 }
         #expect(errors == [.writeFailed(errno: EPIPE), .writeFailed(errno: EPIPE)])
+        try Data().write(to: URL(fileURLWithPath: marker))
         _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
         await session.waitUntilFinished()
         await events.finished()

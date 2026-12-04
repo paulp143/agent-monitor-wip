@@ -144,9 +144,7 @@ final class AppModel {
             if let reason = trigger.evaluate(snapshot.id, from: previous, to: snapshot.status, isVisible: visible) {
                 notifier.post(sessionName: snapshot.metadata.name, reason: reason, id: snapshot.id)
             }
-            if visible {
-                acknowledgeIfSeen(snapshot)
-            }
+            acknowledgeIfSeen(snapshot)
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         case .record(let id, let sequence, let record):
             feeds[id]?.receive(record, sequence: sequence)
@@ -170,12 +168,8 @@ final class AppModel {
 
     /// Clears turn end, error and crash for a chat the user is looking at. Never answers a request (D12).
     private func acknowledgeIfSeen(_ snapshot: SessionSnapshot) {
-        switch snapshot.status {
-        case .needsYou(.turnEnded), .needsYou(.error), .needsYou(.crashed):
-            perform { store in await store.acknowledge(snapshot.id) }
-        default:
-            break
-        }
+        guard shouldAutoAcknowledge(status: snapshot.status, isVisible: isVisible(snapshot.id)) else { return }
+        perform { store in await store.acknowledge(snapshot.id) }
     }
 
     private func acknowledgeVisible() {

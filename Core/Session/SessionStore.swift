@@ -39,6 +39,8 @@ public actor SessionStore {
     private let launcher: any AgentLauncher
     private let redactor: CredentialRedactor
     private let clock: @Sendable () -> Date
+    /// Opens the log of a session. Tests replace it with a writer whose appends fail.
+    private let openLog: @Sendable (URL) throws(StorageError) -> SessionLogWriter
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
@@ -50,6 +52,17 @@ public actor SessionStore {
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
+        self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
+    }
+
+    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`.
+    init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
+         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter) {
+        self.directory = directory
+        self.launcher = launcher
+        self.redactor = redactor
+        self.clock = now
+        self.openLog = openLog
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -111,7 +124,7 @@ public actor SessionStore {
         )
         let log: SessionLogWriter
         do {
-            log = try SessionLogWriter(url: directory.logURL(for: id))
+            log = try openLog(directory.logURL(for: id))
         } catch {
             throw .storage(error)
         }
@@ -252,7 +265,7 @@ public actor SessionStore {
         guard cliId != nil || pendingId != nil else { throw .notResumable(id) }
         if entry.log == nil {
             do {
-                entry.log = try SessionLogWriter(url: directory.logURL(for: id))
+                entry.log = try openLog(directory.logURL(for: id))
             } catch {
                 throw .storage(error)
             }

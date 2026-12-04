@@ -141,6 +141,44 @@ struct SessionStoreTests {
         #expect(fixture.launcher.requests.isEmpty)
     }
 
+    @Test("a failed log append publishes host.logWriteFailed, keeps the session running, and still increases the sequence")
+    func logWriteFailureKeepsRunning() async throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        // Every write(2) fails with EIO, so each append is refused.
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, rawWrite: { _, _ in -Int(EIO) }) }
+        )
+        let updates = StreamCollector<SessionUpdate>(store.updates())
+        defer { updates.cancel() }
+        let project = Project(directory: root)
+        let id = try await store.create(project: project, name: nil)
+        let fake = try #require(launcher.handles.first)
+
+        fake.emit(.sessionInfo(SessionInfo()))
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await updates.waitUntil { collected in
+            collected.contains { update in
+                if case .snapshot(let snapshot) = update { snapshot.status == .needsYou(.turnEnded) } else { false }
+            }
+        }
+
+        let published = records(updates.snapshot, of: id)
+        let warnings = published.filter { $0.record.event.kind == "agentError" }
+        #expect(!warnings.isEmpty)
+        #expect(warnings.allSatisfy { warning in
+            if case .agentError(let error) = warning.record.event { error.code == "host.logWriteFailed" } else { false }
+        })
+        #expect(published.map { $0.sequence } == Array(1...published.count))
+        #expect(fake.stopCalls == 0)
+    }
+
     @Test("subscribe happens before start")
     func subscribeBeforeStart() async throws {
         let fixture = try makeFixture()

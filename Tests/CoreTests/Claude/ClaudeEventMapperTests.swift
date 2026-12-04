@@ -178,4 +178,128 @@ struct ClaudeEventMapperTests {
         #expect(mapper.pendingRequests.isEmpty)
         #expect(mapper.drainPending().isEmpty)
     }
+
+    static func turnEnds(_ events: [AgentEvent]) -> [TurnEnd] {
+        events.compactMap { event -> TurnEnd? in
+            if case .turnEnded(let end) = event { return end }
+            return nil
+        }
+    }
+
+    static func toolResults(_ events: [AgentEvent]) -> [ToolResult] {
+        events.compactMap { event -> ToolResult? in
+            if case .toolResult(let result) = event { return result }
+            return nil
+        }
+    }
+
+    @Test("error_model gives agentError(model_not_found) and turnEnded(failed)")
+    func errorModelGivesErrorAndFailed() throws {
+        let events = try Self.stdoutEvents("error_model")
+        let error = try #require(events.compactMap { event -> AgentError? in
+            if case .agentError(let value) = event { return value }
+            return nil
+        }.first)
+        #expect(error.code == "model_not_found")
+        let end = try #require(Self.turnEnds(events).first)
+        #expect(end.outcome == .failed)
+        // The subtype is copied, never decisive: it is "success" here.
+        #expect(end.subtype == "success")
+        #expect(end.terminalReason == "api_error")
+    }
+
+    @Test("cancel with the interrupt flag gives interrupted, errors non-empty and result nil")
+    func cancelWithFlagIsInterrupted() throws {
+        var mapper = ClaudeEventMapper()
+        mapper.noteInterruptRequested()
+        var events: [AgentEvent] = []
+        for line in try Self.processLines("cancel", "out") {
+            events += mapper.map(stdout: line)
+        }
+        let end = try #require(Self.turnEnds(events).first)
+        #expect(end.outcome == .interrupted)
+        // Only the non-emptiness of the errors is asserted, never their text.
+        #expect(!(end.errors ?? []).isEmpty)
+        #expect(end.resultText == nil)
+    }
+
+    @Test("is_error without the interrupt flag gives failed")
+    func isErrorWithoutFlagIsFailed() throws {
+        let end = try #require(Self.turnEnds(try Self.stdoutEvents("cancel")).first)
+        #expect(end.outcome == .failed)
+    }
+
+    @Test("an interrupt followed by noteUserPrompt gives failed for the next error result")
+    func promptClearsInterruptFlag() throws {
+        var mapper = ClaudeEventMapper()
+        mapper.noteInterruptRequested()
+        mapper.noteUserPrompt()
+        var events: [AgentEvent] = []
+        for line in try Self.processLines("cancel", "out") {
+            events += mapper.map(stdout: line)
+        }
+        let end = try #require(Self.turnEnds(events).first)
+        #expect(end.outcome == .failed)
+    }
+
+    @Test("a successful result gives completed and keeps the usage and cost fields")
+    func successfulResultGivesCompleted() throws {
+        let end = try #require(Self.turnEnds(try Self.stdoutEvents("text")).first)
+        #expect(end.outcome == .completed)
+        #expect(end.stopReason == "end_turn")
+        #expect(end.terminalReason == "completed")
+        #expect(end.costUSD != nil)
+        #expect(end.durationMs != nil)
+        #expect(end.apiDurationMs != nil)
+        #expect(end.numTurns != nil)
+        #expect(end.usage?.inputTokens != nil)
+        #expect(end.usage?.outputTokens != nil)
+        #expect(end.sessionId != nil)
+    }
+
+    @Test("a rate limit event maps to rateLimit with the status and no reset time (OPEN-4)")
+    func rateLimitMapsToStatus() throws {
+        let info = try #require(try ClaudeFixture.outLines("error_kill").first {
+            $0["type"]?.stringValue == "rate_limit_event"
+        })["rate_limit_info"]
+        let limit = try #require(try Self.stdoutEvents("error_kill").compactMap { event -> RateLimitStatus? in
+            if case .rateLimit(let value) = event { return value }
+            return nil
+        }.first)
+        #expect(limit.status == info?["status"]?.stringValue)
+        #expect(limit.limitType == info?["rateLimitType"]?.stringValue)
+        #expect(limit.resetsAt == nil)
+    }
+
+    @Test("a rate_limit_event without a string status maps to unknown, with no invented status")
+    func rateLimitWithoutStatusIsUnknown() throws {
+        let line = Data(#"{"type":"rate_limit_event","rate_limit_info":{}}"#.utf8)
+        var mapper = ClaudeEventMapper()
+        let events = mapper.map(stdout: ProcessLine(bytes: line))
+        #expect(events == [.unknown(UnknownEvent(agentKind: .claude, type: "rate_limit_event", raw: try JSONValue(parsing: line)))])
+    }
+
+    @Test("tool details are dropped for Read and for a string result, kept for Edit, Bash and AskUserQuestion")
+    func toolDetailsFollowTheRules() throws {
+        // file_edit: first result is Read, second is Edit.
+        let fileResults = Self.toolResults(try Self.stdoutEvents("file_edit"))
+        #expect(fileResults.count == 2)
+        #expect(fileResults.first?.details == nil)
+        #expect(fileResults.last?.details?["structuredPatch"]?.arrayValue != nil)
+
+        // permission_allow: Bash keeps the object of tool_use_result, as recorded.
+        let bashLine = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "user"
+        })
+        let bashResult = try #require(Self.toolResults(try Self.stdoutEvents("permission_allow")).first)
+        #expect(bashResult.details == bashLine["tool_use_result"])
+
+        // permission_deny: tool_use_result is a string here, so there are no details.
+        let denied = try #require(Self.toolResults(try Self.stdoutEvents("permission_deny")).first)
+        #expect(denied.details == nil)
+
+        // ask_user: AskUserQuestion keeps its result object.
+        let answer = try #require(Self.toolResults(try Self.stdoutEvents("ask_user")).first)
+        #expect(answer.details?["answers"] != nil)
+    }
 }

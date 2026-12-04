@@ -16,7 +16,20 @@ public struct ClaudeEventMapper: Sendable {
     /// same tool call or by the caller (`removePending`, `drainPending`).
     public private(set) var pendingRequests: [String: ClaudePendingRequest] = [:]
 
+    /// Set by `noteInterruptRequested()`; a `result` with `is_error` then means the user cancelled the turn.
+    private var interruptRequested = false
+
     public init() {}
+
+    /// Called when the app sends an interrupt (or stops the process). The next error `result` is then `interrupted`.
+    public mutating func noteInterruptRequested() {
+        interruptRequested = true
+    }
+
+    /// Called when the app sends a prompt. An interrupt flag from an idle interrupt no longer applies.
+    public mutating func noteUserPrompt() {
+        interruptRequested = false
+    }
 
     /// Removes and returns the pending request with this id, if there is one.
     public mutating func removePending(_ id: String) -> ClaudePendingRequest? {
@@ -57,6 +70,10 @@ public struct ClaudeEventMapper: Sendable {
             return mapUser(value)
         case "control_request":
             return mapControlRequest(value)
+        case "result":
+            return mapResult(value)
+        case "rate_limit_event":
+            return mapRateLimit(value)
         default:
             return [unknown(value)]
         }
@@ -189,10 +206,64 @@ public struct ClaudeEventMapper: Sendable {
         return questions
     }
 
+    /// Outcome: `is_error` decides, not `subtype`. An error after an interrupt is `interrupted` (D12).
+    /// A result ends the turn, so it also drops every pending request silently.
+    private mutating func mapResult(_ value: JSONValue) -> [AgentEvent] {
+        guard let isError = value["is_error"]?.boolValue else { return [unknown(value)] }
+        let outcome: TurnOutcome = isError ? (interruptRequested ? .interrupted : .failed) : .completed
+        interruptRequested = false
+        pendingRequests = [:]
+        let usage = value["usage"].map { usage in
+            TokenUsage(
+                inputTokens: Self.int(usage["input_tokens"]),
+                outputTokens: Self.int(usage["output_tokens"]),
+                cacheReadInputTokens: Self.int(usage["cache_read_input_tokens"]),
+                cacheCreationInputTokens: Self.int(usage["cache_creation_input_tokens"]),
+                thinkingTokens: Self.int(usage["output_tokens_details"]?["thinking_tokens"])
+            )
+        }
+        // `errors` is copied only as a string array (cancel recording); its text is not interpreted.
+        let errors = value["errors"]?.arrayValue.flatMap { items -> [String]? in
+            let strings = items.compactMap(\.stringValue)
+            return strings.count == items.count ? strings : nil
+        }
+        return [.turnEnded(TurnEnd(
+            outcome: outcome,
+            subtype: value["subtype"]?.stringValue,
+            stopReason: value["stop_reason"]?.stringValue,
+            terminalReason: value["terminal_reason"]?.stringValue,
+            resultText: value["result"]?.stringValue,
+            errors: errors,
+            costUSD: value["total_cost_usd"]?.doubleValue,
+            durationMs: Self.int(value["duration_ms"]),
+            apiDurationMs: Self.int(value["duration_api_ms"]),
+            numTurns: Self.int(value["num_turns"]),
+            usage: usage,
+            sessionId: value["session_id"]?.stringValue
+        ))]
+    }
+
+    /// A rate limit with a string status. Without one, the line stays unknown: no status is invented (OPEN-4).
+    private func mapRateLimit(_ value: JSONValue) -> [AgentEvent] {
+        guard let status = value["rate_limit_info"]?["status"]?.stringValue else { return [unknown(value)] }
+        return [.rateLimit(RateLimitStatus(
+            status: status,
+            limitType: value["rate_limit_info"]?["rateLimitType"]?.stringValue,
+            resetsAt: nil
+        ))]
+    }
+
+    static func int(_ value: JSONValue?) -> Int? {
+        value?.int64Value.flatMap { Int(exactly: $0) }
+    }
+
     private mutating func mapUser(_ value: JSONValue) -> [AgentEvent] {
         let parent = value["parent_tool_use_id"]?.stringValue
+        let blocks = value["message"]?["content"]?.arrayValue ?? []
+        // Details are attached only when the line holds exactly one tool result.
+        let toolResultCount = blocks.filter { $0["type"]?.stringValue == "tool_result" }.count
         var events: [AgentEvent] = []
-        for block in value["message"]?["content"]?.arrayValue ?? [] {
+        for block in blocks {
             switch block["type"]?.stringValue {
             case "tool_result":
                 guard let id = block["tool_use_id"]?.stringValue else {
@@ -201,11 +272,14 @@ public struct ClaudeEventMapper: Sendable {
                 }
                 // A result ends the request of its tool call, if Claude is still waiting on one.
                 pendingRequests = pendingRequests.filter { $0.value.toolCallId != id }
+                let details = toolResultCount == 1
+                    ? ClaudeToolDetails.select(toolName: toolNames[id], toolUseResult: value["tool_use_result"])
+                    : nil
                 events.append(.toolResult(ToolResult(
                     toolCallId: id,
                     content: block["content"] ?? .null,
                     isError: block["is_error"]?.boolValue ?? false,
-                    details: nil,
+                    details: details,
                     parentToolCallId: parent
                 )))
             case "text":

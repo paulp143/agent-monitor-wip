@@ -81,8 +81,11 @@ public struct CredentialRedactor: Sendable, Hashable {
             guard let at = authority.lastIndex(of: "@") else { return [] }
             userinfo = authority[..<at]
         } else {
-            guard allowsSchemeless, let at = value.lastIndex(of: "@") else { return [] }
-            userinfo = value[..<at]
+            guard allowsSchemeless else { return [] }
+            // The authority ends at the first `/`, as in the scheme form, so a path with an `@` is not collected.
+            let authority = value.prefix { $0 != "/" }
+            guard let at = authority.lastIndex(of: "@") else { return [] }
+            userinfo = authority[..<at]
         }
         guard let colon = userinfo.firstIndex(of: ":") else { return [String(userinfo)] }
         return [String(userinfo[..<colon]), String(userinfo[userinfo.index(after: colon)...])]

@@ -24,6 +24,12 @@ struct CredentialRedactorTests {
         #expect(redactor.redact("password pass-word and alice appear") == "password <redacted> and <redacted> appear")
     }
 
+    @Test("a schemeless proxy value is cut before its path, so the password before the host is redacted")
+    func proxySecretsWithoutSchemeStopAtPath() {
+        let redactor = CredentialRedactor(environment: ["HTTP_PROXY": "user:pass@host/path@x"])
+        #expect(redactor.redact("secret pass end") == "secret <redacted> end")
+    }
+
     @Test("NO_PROXY and no_proxy values are not treated as proxy credentials")
     func noProxyIsNotCredential() {
         let redactor = CredentialRedactor(environment: [

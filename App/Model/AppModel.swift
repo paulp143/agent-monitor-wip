@@ -73,6 +73,7 @@ final class AppModel {
                 acknowledgeVisible()
             }
         }
+        await notifier.refreshAuthorization()
         do {
             for snapshot in try await store.restore() {
                 snapshots[snapshot.id] = snapshot

@@ -14,6 +14,14 @@ final class Notifier {
     private let logger = Logger(subsystem: "agent-monitor-whip", category: "notifications")
     private var authorized = false
 
+    /// Reads the authorization status without prompting. Called at launch, so that a permission granted in an earlier
+    /// run is used at once; the prompt itself stays at the first session creation (Q3).
+    func refreshAuthorization() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorized = Self.isAuthorized(settings.authorizationStatus)
+        logger.info("Notification authorization read at launch, status: \(settings.authorizationStatus.rawValue, privacy: .public)")
+    }
+
     /// Asks for the permission if it was never asked. Records the status in the log.
     func requestAuthorizationIfNeeded() async {
         let center = UNUserNotificationCenter.current()
@@ -60,6 +68,15 @@ final class Notifier {
     /// The Dock badge: the number of sessions that need the user. Kept current in both modes.
     func updateBadge(count: Int) {
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil
+    }
+
+    /// True for the statuses that allow banners. `.denied` and `.notDetermined` do not.
+    static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional, .ephemeral: true
+        case .notDetermined, .denied: false
+        @unknown default: false
+        }
     }
 
     static func body(for reason: NeedsYouReason) -> String {

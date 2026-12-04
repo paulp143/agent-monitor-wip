@@ -107,6 +107,25 @@ struct SessionStoreTests {
         #expect(contents.records.contains { $0.event.kind == "launchFailed" })
     }
 
+    @Test("a launch failure that names a proxy URL with credentials is stored and published redacted")
+    func launchFailureRedacted() async throws {
+        let fixture = try makeFixture(environment: ["HTTPS_PROXY": "http://bob:pass-word@proxy.example:3128"])
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.failNextLaunch(with: FakeLauncher.DescribedLaunchError(
+            description: "proxy http://bob:pass-word@proxy.example:3128 refused the connection"
+        ))
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        let expected = AgentEvent.launchFailed(LaunchFailure(
+            message: "Claude could not be started: proxy http://<redacted>@proxy.example:3128 refused the connection"
+        ))
+        try await fixture.updates.waitUntil { !self.records($0, of: id).isEmpty }
+        #expect(records(fixture.updates.snapshot, of: id).map(\.record.event) == [expected])
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(logged.map(\.event) == [expected])
+    }
+
     @Test("create throws storage when the session cannot be written, and launches nothing")
     func createThrowsStorage() async throws {
         let fixture = try makeFixture()

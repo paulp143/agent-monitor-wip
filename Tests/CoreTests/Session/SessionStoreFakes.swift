@@ -98,10 +98,15 @@ final class FakeAgentSession: AgentSessionHandle {
 final class FakeLauncher: AgentLauncher {
     struct LaunchFailureForTest: Error {}
 
+    /// A launch error whose description is the given text, as the launcher's errors describe themselves.
+    struct DescribedLaunchError: Error, CustomStringConvertible {
+        let description: String
+    }
+
     private struct State {
         var requests: [LaunchRequest] = []
         var handles: [FakeAgentSession] = []
-        var failNext = false
+        var failure: (any Error)?
     }
 
     private let state = Mutex(State())
@@ -109,18 +114,19 @@ final class FakeLauncher: AgentLauncher {
     var requests: [LaunchRequest] { state.withLock { $0.requests } }
     var handles: [FakeAgentSession] { state.withLock { $0.handles } }
 
-    func failNextLaunch() {
-        state.withLock { $0.failNext = true }
+    /// The next launch throws `error`.
+    func failNextLaunch(with error: any Error = LaunchFailureForTest()) {
+        state.withLock { $0.failure = error }
     }
 
     func launch(_ request: LaunchRequest) async throws -> LaunchedSession {
-        let fail = state.withLock { state -> Bool in
+        let failure = state.withLock { state -> (any Error)? in
             state.requests.append(request)
-            defer { state.failNext = false }
-            return state.failNext
+            defer { state.failure = nil }
+            return state.failure
         }
-        if fail {
-            throw LaunchFailureForTest()
+        if let failure {
+            throw failure
         }
         let handle = FakeAgentSession()
         state.withLock { $0.handles.append(handle) }

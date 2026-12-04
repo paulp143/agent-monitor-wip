@@ -278,7 +278,9 @@ public actor SessionStore {
         do {
             launched = try await launcher.launch(request)
         } catch {
-            record(.launchFailed(LaunchFailure(message: "Claude could not be started: \(error)")), in: entry)
+            // The message can carry the launcher's error text, so it is redacted like every other event.
+            let failure = LaunchFailure(message: "Claude could not be started: \(error)")
+            record(redactor.redact(.launchFailed(failure)), in: entry)
             return
         }
         entry.generation += 1

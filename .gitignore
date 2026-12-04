@@ -10,3 +10,6 @@ DerivedData/
 *.xcresult
 *.dSYM/
 .swiftpm/
+
+# Private working plans (kept in a separate local repo, never published)
+tasks/

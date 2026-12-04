@@ -79,5 +79,5 @@ Missing keys are filled with the default values from `capture.py`.
 - Note on the probes from Task 5: `--extra-arg=--setting-sources` and `--extra-arg=--permission-mode=...` are no longer possible since Task 5d (exit 2). `--extra-arg=--safe-mode` and `--extra-arg=--model` remain allowed.
 - The raw data of `agy-acp` are stored as `.jsonl`, all other providers as `.ndjson`.
 - `run_all.sh` rejects `--tag` and `--raw-dir` (exit 2). Single runs with `capture.py` are intended for these.
-- `agy-stream` has no approval check in the harness (finding L2 in `tasks/s0-findings.md`, section “Harness limits”). The approval rules `allow_command` and `acp_allow_kinds` apply only to `claude` and `agy-acp`.
+- `agy-stream` has no approval check in the harness (finding L2 in `docs/research/s0-findings.md`, section “Harness limits”). The approval rules `allow_command` and `acp_allow_kinds` apply only to `claude` and `agy-acp`.
 - `redact.py` requires a deny file (default `~/.config/agent-monitor-whip/redact-deny.txt`). Without it, it aborts with exit 1, except with `--no-deny-file`. `--map-file` must not be in the repo (exit 2). Input files with `__` in their name (probe runs with `--tag`) are not accepted as test data (exit 1).

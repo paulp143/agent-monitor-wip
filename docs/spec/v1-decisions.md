@@ -45,7 +45,7 @@ When quitting, the app stops all agents cleanly. At the next start they appear a
 
 ## D9: Todos (2026-12-03)
 The chat view shows todos collapsibly, insofar as the respective CLI delivers them in a structured way, e.g. as an ACP-`plan` update for agy.
-Claude Code 2.1.318 has no todo tool in `-p`/stream-json mode; evidence in `tasks/s0-findings.md`.
+Claude Code 2.1.318 has no todo tool in `-p`/stream-json mode; evidence in `docs/research/s0-findings.md`.
 For Claude, the todo area therefore stays empty until there is a source.
 
 ## D10: Canonical project identity (2026-12-03, supplements D4)

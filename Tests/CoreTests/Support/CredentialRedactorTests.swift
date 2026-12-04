@@ -24,6 +24,15 @@ struct CredentialRedactorTests {
         #expect(redactor.redact("password pass-word and alice appear") == "password <redacted> and <redacted> appear")
     }
 
+    @Test("NO_PROXY and no_proxy values are not treated as proxy credentials")
+    func noProxyIsNotCredential() {
+        let redactor = CredentialRedactor(environment: [
+            "NO_PROXY": "example.com,user@host",
+            "no_proxy": "internal.example,admin@intranet",
+        ])
+        #expect(redactor.redact("connect example.com,user@host and admin@intranet") == "connect example.com,user@host and admin@intranet")
+    }
+
     @Test("clean text is unchanged")
     func cleanText() {
         let redactor = CredentialRedactor(environment: ["HTTPS_PROXY": "http://bob:p%40ss-word@proxy.example:3128"])

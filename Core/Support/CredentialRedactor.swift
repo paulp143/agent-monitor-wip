@@ -4,8 +4,9 @@ import Foundation
 ///
 /// Two rules apply to every text: the userinfo of a URL (`scheme://user:pass@`) becomes `scheme://<redacted>@`,
 /// and every literal secret becomes `<redacted>`. The literal secrets are the user and password of the userinfo
-/// of every proxy variable in the environment, raw and percent-decoded. Values shorter than 4 characters are not
-/// collected, because they would match ordinary text.
+/// of every proxy variable in the environment, raw and percent-decoded. `NO_PROXY` and `no_proxy` hold host lists, not
+/// proxy URLs, so they are read only for the scheme form. Values shorter than 4 characters are not collected,
+/// because they would match ordinary text.
 public struct CredentialRedactor: Sendable, Hashable {
     /// Literal secrets, longest first, so that a secret never hides a longer one.
     private let secrets: [String]
@@ -15,7 +16,8 @@ public struct CredentialRedactor: Sendable, Hashable {
     public init(environment: [String: String]) {
         var collected: Set<String> = []
         for (name, value) in environment where name.lowercased().hasSuffix("proxy") {
-            for part in Self.userinfoParts(of: value) {
+            let isNoProxy = name.lowercased() == "no_proxy"
+            for part in Self.userinfoParts(of: value, allowsSchemeless: !isNoProxy) {
                 for candidate in [part, part.removingPercentEncoding ?? part] where candidate.count >= 4 {
                     collected.insert(candidate)
                 }
@@ -71,15 +73,15 @@ public struct CredentialRedactor: Sendable, Hashable {
     }
 
     /// The user and the password of the userinfo of `value`, if it has one. Without a scheme (`user:pass@host`,
-    /// as some tools write a proxy) the userinfo is everything before the last `@`.
-    private static func userinfoParts(of value: String) -> [String] {
+    /// as some tools write a proxy) the userinfo is everything before the last `@`, if `allowsSchemeless` is set.
+    private static func userinfoParts(of value: String, allowsSchemeless: Bool) -> [String] {
         let userinfo: Substring
         if let scheme = value.range(of: "://") {
             let authority = value[scheme.upperBound...].prefix { $0 != "/" }
             guard let at = authority.lastIndex(of: "@") else { return [] }
             userinfo = authority[..<at]
         } else {
-            guard let at = value.lastIndex(of: "@") else { return [] }
+            guard allowsSchemeless, let at = value.lastIndex(of: "@") else { return [] }
             userinfo = value[..<at]
         }
         guard let colon = userinfo.firstIndex(of: ":") else { return [String(userinfo)] }

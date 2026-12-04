@@ -2,7 +2,7 @@
 
 Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy agents as child processes.
 - Goal and scope: [docs/intent/agent-monitor-whip.md](docs/intent/agent-monitor-whip.md)
-- Binding decisions D1–D12: [docs/spec/v1-decisions.md](docs/spec/v1-decisions.md). They take precedence over the intent where they conflict.
+- Binding decisions D1–D13: [docs/spec/v1-decisions.md](docs/spec/v1-decisions.md). They take precedence over the intent where they conflict.
 - Event model and session status (Core, protocol-neutral): [docs/spec/event-model.md](docs/spec/event-model.md)
 - CLI interfaces (created in S0): `docs/spec/cli-interfaces.md`
 
@@ -26,7 +26,12 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 | `App/` | `AgentMonitorWhip` (app) | SwiftUI views, app lifecycle. May import anything. |
 | `Core/` | `AgentMonitorCore` (framework) | Platform-independent logic: models, protocol parsers, rules, storage. |
 | `Core/Claude/` | `AgentMonitorCore` (framework) | Claude Code adapter: stream-json mapper, stdin encoder, launch argv, session. Spec: `docs/spec/claude-adapter.md`. |
-| `Core/Support/` | `AgentMonitorCore` (framework) | Small Core helpers without a domain meaning (`Broadcast`, event fan-out). |
+| `Core/Support/` | `AgentMonitorCore` (framework) | Small Core helpers without a domain meaning (`Broadcast`, event fan-out, credential redaction, protected folders). |
+| `Core/Transcript/` | `AgentMonitorCore` (framework) | Chat model folded from the session log: transcript, line diff, Markdown blocks. |
+| `Core/Persistence/` | `AgentMonitorCore` (framework) | Session storage: directory and lock, JSONL log, metadata file. Rules: `docs/spec/storage.md`. |
+| `App/Model/` | `AgentMonitorWhip` (app) | `AppModel` (view state and commands on `SessionStore`), app environment and data folder. |
+| `App/Views/` | `AgentMonitorWhip` (app) | SwiftUI views: sidebar, chat, composer, transcript items, approval and question cards. |
+| `App/Notifications/` | `AgentMonitorWhip` (app) | macOS notifications and the Dock badge (`UserNotifications`, App only). |
 | `Tests/CoreTests/` | `AgentMonitorCoreTests` | Unit tests for Core with Swift Testing. |
 | `Tests/Fixtures/` | no target | Redacted CLI recordings from S0. Tests load them by path relative to `#filePath`. |
 | `Config/` | no target | Code-signing entitlements, referenced by `CODE_SIGN_ENTITLEMENTS` (not a synchronized group). |

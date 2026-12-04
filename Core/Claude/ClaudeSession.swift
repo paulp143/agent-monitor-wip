@@ -9,8 +9,8 @@ public enum ClaudeSessionError: Error, Sendable, Hashable {
     case writeFailed(errno: Int32)
     /// No pending request has this id, or it is already being answered.
     case requestNotPending(String)
-    /// The decision does not fit the request: an answer for a permission request, or an updated input that is not
-    /// a JSON object.
+    /// The decision does not fit the request: an answer for a permission request, an allow for a question, or an
+    /// updated input that is not a JSON object.
     case decisionDoesNotFit(String)
     /// A line could not be encoded.
     case encodingFailed
@@ -309,6 +309,8 @@ public final class ClaudeSession: Sendable {
     ) throws(ClaudeSessionError) -> String {
         switch (pending.kind, decision) {
         case (.permission, .answer):
+            throw .decisionDoesNotFit(requestId)
+        case (.question, .allow):
             throw .decisionDoesNotFit(requestId)
         case (_, .allow(let updatedInput?)) where updatedInput.objectValue == nil:
             throw .decisionDoesNotFit(requestId)

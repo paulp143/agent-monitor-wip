@@ -189,6 +189,72 @@ struct ClaudeSessionTests {
         }
     }
 
+    /// Starts a session on the ask_user recording: stdout up to the AskUserQuestion control_request.
+    private func questionSession(_ directory: String) throws -> (session: ClaudeSession, events: EventCollector, requestId: String) {
+        let records = try ClaudeFixture.load("ask_user")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let process = try Fake.launch("cat \"$1\"; exec cat >&2", files: [out])
+        let session = ClaudeSession(process: process, resumedSessionId: nil)
+        return (session, EventCollector(session.subscribe()), requestId)
+    }
+
+    @Test("allow on a question throws decisionDoesNotFit and keeps the question pending")
+    func allowOnQuestionDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try questionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "question" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: .object([:])), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        // Still pending at the exit, so the only resolution is the cancellation of the exit.
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        #expect(events.snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        #expect(events.snapshot.contains(.requestResolved(cancelled)))
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("an answer on a permission request throws decisionDoesNotFit and writes nothing")
+    func answerOnPermissionDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .answer(["question": "Blue"]), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("an updated input that is not a JSON object throws decisionDoesNotFit")
+    func nonObjectUpdatedInputDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: .string("not an object")), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
     // MARK: T14 - interrupt, stop, order
 
     @Test("interrupt writes the interrupt line and the next error result maps to interrupted")

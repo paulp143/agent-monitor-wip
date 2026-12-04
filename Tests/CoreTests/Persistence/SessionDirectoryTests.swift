@@ -1,0 +1,127 @@
+import Darwin
+import Foundation
+import Testing
+@testable import AgentMonitorCore
+
+@Suite("SessionDirectory")
+struct SessionDirectoryTests {
+    @Test("open creates folders with mode 0700")
+    func createsFoldersWithMode0700() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let storage = root.appending(path: "storage", directoryHint: .isDirectory)
+
+        let directory = try SessionDirectory.open(root: storage)
+
+        #expect(try StorageTestSupport.permissions(of: storage.path(percentEncoded: false)) == 0o700)
+        #expect(try StorageTestSupport.permissions(of: directory.sessionsURL.path(percentEncoded: false)) == 0o700)
+    }
+
+    @Test("a symlinked sessions folder is refused")
+    func refusesSymlinkedSessions() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let elsewhere = root.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let storage = root.appending(path: "storage", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: storage.appending(path: "sessions", directoryHint: .isDirectory), withDestinationURL: elsewhere
+        )
+
+        #expect(throws: StorageError.self) {
+            _ = try SessionDirectory.open(root: storage)
+        }
+    }
+
+    @Test("a 0755 sessions folder is tightened to 0700")
+    func tightensSessionsMode() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let sessions = root.appending(path: "sessions", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sessions.path(percentEncoded: false))
+
+        _ = try SessionDirectory.open(root: root)
+
+        #expect(try StorageTestSupport.permissions(of: sessions.path(percentEncoded: false)) == 0o700)
+    }
+
+    @Test("a 0755 root is tightened to 0700 like sessions")
+    func tightensRootMode() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path(percentEncoded: false))
+
+        _ = try SessionDirectory.open(root: root)
+
+        #expect(try StorageTestSupport.permissions(of: root.path(percentEncoded: false)) == 0o700)
+    }
+
+    @Test("a symlinked root is refused")
+    func refusesSymlinkedRoot() throws {
+        let scratch = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(scratch) }
+        let target = scratch.appending(path: "target", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = scratch.appending(path: "link", directoryHint: .isDirectory)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        #expect(throws: StorageError.self) {
+            _ = try SessionDirectory.open(root: link)
+        }
+    }
+
+    @Test("a second open throws alreadyInUse")
+    func secondOpenIsLocked() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let first = try SessionDirectory.open(root: root)
+
+        #expect(throws: StorageError.alreadyInUse) {
+            _ = try SessionDirectory.open(root: root)
+        }
+        withExtendedLifetime(first) {}
+    }
+
+    @Test("the lock is released when the directory object ends")
+    func lockEndsWithObject() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        do {
+            _ = try SessionDirectory.open(root: root)
+        }
+        _ = try SessionDirectory.open(root: root)
+    }
+
+    @Test("non-UUID and .tmp names are ignored")
+    func listsOnlyUUIDNames() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let id = SessionID()
+        let names = [
+            "\(id).jsonl", "\(id).json",
+            "\(id).json.\(UUID().uuidString).tmp",
+            "not-a-uuid.jsonl", "notes.txt",
+            "\(id.description.uppercased()).jsonl",
+        ]
+        for name in names {
+            FileManager.default.createFile(atPath: directory.sessionsURL.appending(path: name).path(percentEncoded: false), contents: Data())
+        }
+
+        #expect(try directory.sessionIDs() == [id])
+    }
+
+    @Test("log and metadata URLs are named from the session id")
+    func urlsUseIdOnly() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let id = SessionID()
+
+        #expect(directory.logURL(for: id).lastPathComponent == "\(id).jsonl")
+        #expect(directory.metadataURL(for: id).lastPathComponent == "\(id).json")
+        #expect(directory.logURL(for: id).deletingLastPathComponent() == directory.sessionsURL)
+    }
+}

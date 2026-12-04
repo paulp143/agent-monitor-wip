@@ -90,15 +90,19 @@ struct ExecutableLocatorTests {
         let directory = try Support.makeTemporaryDirectory()
         defer { Support.removeDirectory(directory) }
         let shell = try makeExecutable(directory, "sh", script: "#!/bin/sh\ntrap '' INT\nsleep 30\n")
+        let timeout = Duration.milliseconds(300)
         let lookup = LoginShellLookup(
-            shellPath: shell, timeout: .milliseconds(300), environment: Support.environment, workingDirectory: directory,
+            shellPath: shell, timeout: timeout, environment: Support.environment, workingDirectory: directory,
             allowedShellsFile: try makeShellsFile(directory, [shell]))
         let locator = ExecutableLocator(searchDirectories: [], loginShell: lookup)
         let start = ContinuousClock.now
         await #expect(throws: ExecutableLocatorError.notFound("claude")) {
             try await locator.locate("claude")
         }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        // The shell would run for 30 s if the timeout were ignored. The call does not return at the timeout itself:
+        // the stop chain (INT and TERM graces, output drain) follows it, and on a loaded runner that took several
+        // seconds. So the bound is the configured timeout plus a margin that does not depend on machine speed.
+        #expect(ContinuousClock.now - start < timeout + .seconds(10))
     }
 
     @Test("Only a listed shell with a supported name is run, anything else falls back to /bin/zsh")

@@ -11,7 +11,7 @@ CORE="$ROOT/Core"
 ATTRS='(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*'
 ACCESS='((public|package|internal|fileprivate|private|open)[[:space:]]+)?'
 KIND='((typealias|struct|class|enum|protocol|let|var|func)[[:space:]]+)?'
-MODULES='(SwiftUI|SwiftUICore|AppKit|UIKit|Cocoa)'
+MODULES='(SwiftUI|SwiftUICore|AppKit|UIKit|Cocoa|UserNotifications)'
 FORBIDDEN="^[[:space:]]*${ATTRS}${ACCESS}import[[:space:]]+${KIND}${MODULES}([.;[:space:]]|\$)"
 
 if [[ ! -d "$CORE" ]]; then

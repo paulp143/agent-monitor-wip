@@ -21,19 +21,21 @@ public struct ClaudeLaunchOptions: Sendable, Hashable {
 
 /// Builds the launch of a Claude Code process in stream-json mode.
 public enum ClaudeLaunch {
-    /// The argv after the executable (OPEN-7, decided): isolation flags and permissions through the stdio tool.
-    /// Deliberately no permission mode, no bypass mode and no budget flag.
+    /// The argv after the executable (OPEN-7, H1 option A, D13): project and local settings are not loaded
+    /// (`--setting-sources user`), permissions go through the stdio tool, and the permission mode is pinned.
+    /// Deliberately no bypass mode, no `--bare` and no budget flag.
     public static func arguments(_ options: ClaudeLaunchOptions) -> [String] {
         var arguments = [
             "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
-            "--setting-sources", "project",
+            "--setting-sources", "user",
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--permission-prompts", "host",
             "--permission-prompt-tool", "stdio",
+            "--permission-mode", "default",
         ]
         if let model = options.model {
             arguments += ["--model", model]

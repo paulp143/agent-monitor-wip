@@ -4,11 +4,13 @@ import Testing
 
 @Suite("ClaudeLaunch", .timeLimit(.minutes(1)))
 struct ClaudeLaunchTests {
-    /// The fixed part of the argv (OPEN-7), in order, before the optional model and session flags.
+    /// The fixed part of the argv (OPEN-7, H1 option A, D13), in order, before the optional model and session flags.
+    /// Project and local settings are not loaded (`--setting-sources user`), and the permission mode is pinned.
     static let fixedArguments = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--setting-sources", "project", "--strict-mcp-config", "--disable-slash-commands",
+        "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands",
         "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
+        "--permission-mode", "default",
     ]
 
     private func makeProject() throws -> (project: Project, directory: String) {
@@ -43,12 +45,14 @@ struct ClaudeLaunchTests {
         #expect(arguments == Self.fixedArguments + ["--resume", "old"])
     }
 
-    @Test("argv contains no budget flag, no permission mode and no bypass mode")
+    @Test("argv contains no budget flag, no bypass mode and never loads project settings")
     func argvHasNoForbiddenFlags() throws {
         let (project, directory) = try makeProject()
         defer { ProcessTestSupport.removeDirectory(directory) }
         let arguments = ClaudeLaunch.arguments(ClaudeLaunchOptions(project: project, sessionId: "s", model: "haiku"))
-        for forbidden in ["--max-budget-usd", "--permission-mode", "--dangerously-skip-permissions", "bypassPermissions", "--bare"] {
+        #expect(!arguments.contains("project"), "argv loads project settings")
+        #expect(!arguments.contains("bypassPermissions"), "argv contains bypassPermissions")
+        for forbidden in ["--max-budget-usd", "--dangerously-skip-permissions", "--bare"] {
             #expect(!arguments.contains(forbidden), "argv contains \(forbidden)")
         }
     }

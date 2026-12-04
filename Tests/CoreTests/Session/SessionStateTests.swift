@@ -152,6 +152,14 @@ struct SessionStateTurnTests {
         #expect(state.pendingRequests.count == 1)
     }
 
+    @Test("a failed launch clears open requests, so acknowledge removes the error marker")
+    func launchFailureClearsRequests() {
+        var state = SessionState.reduce([launched, permission("r1"), .launchFailed(LaunchFailure(message: "m"))])
+        #expect(state.pendingRequests.isEmpty)
+        state.acknowledge()
+        #expect(state.status == .stopped)
+    }
+
     @Test("a turn end clears open requests")
     func turnEndClearsRequests() {
         let state = SessionState.reduce(started + [permission("r1"), turnEnd(.completed)])

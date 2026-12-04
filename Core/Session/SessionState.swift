@@ -101,6 +101,8 @@ public struct SessionState: Sendable, Hashable {
             attention = exit.isUnexpected ? .crashed : nil
         case .launchFailed:
             phase = .notRunning
+            turnActive = false
+            pendingRequests = []
             attention = .error
         case .userMessage(let message):
             // Pulled forward from stage 9b: the 9a test "processStarted + userMessage -> running" needs it.

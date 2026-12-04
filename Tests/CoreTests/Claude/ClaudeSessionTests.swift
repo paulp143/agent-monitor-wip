@@ -407,15 +407,18 @@ struct ClaudeSessionTests {
         defer { ProcessTestSupport.removeDirectory(directory) }
         let errorResult = #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s"}"#
         let result = try Fake.writeLines([errorResult], named: "result.ndjson", in: directory)
-        // Closes its end of stdin and says so, so the interrupt write gets EPIPE. The error result comes later.
-        let script = "exec 0<&-; echo ready; sleep 0.5; cat \"$1\""
-        let session = ClaudeSession(process: try Fake.launch(script, files: [result]), resumedSessionId: nil)
+        let marker = directory + "/interrupt-failed"
+        // Closes its end of stdin and says so, so the interrupt write gets EPIPE. It then waits for the marker file,
+        // which the test creates only after interrupt() has thrown, and prints the error result after that.
+        let script = "exec 0<&-; echo ready; while [ ! -e \"$2\" ]; do sleep 0.01; done; cat \"$1\""
+        let session = ClaudeSession(process: try Fake.launch(script, files: [result, marker]), resumedSessionId: nil)
         let events = EventCollector(session.subscribe())
         session.start()
         try await events.waitUntil { $0.contains { $0.kind == "unknown" } }
-        await #expect(throws: ClaudeSessionError.self) {
+        await #expect(throws: ClaudeSessionError.writeFailed(errno: EPIPE)) {
             try await session.interrupt()
         }
+        try Data().write(to: URL(fileURLWithPath: marker))
         try await events.waitUntil { $0.contains { $0.kind == "turnEnded" } }
         await session.waitUntilFinished()
         await events.finished()

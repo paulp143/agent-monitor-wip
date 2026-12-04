@@ -116,7 +116,8 @@ public struct SessionState: Sendable, Hashable {
     /// The user has seen the session. Clears turn end, error and crash, but never pending requests.
     /// Then alive becomes idle and notRunning becomes stopped (see `status`).
     public mutating func acknowledge() {
-        // Stage 9b.
+        guard pendingRequests.isEmpty else { return }
+        attention = nil
     }
 
     public static func reduce(_ events: some Sequence<AgentEvent>, from initial: SessionState = SessionState()) -> SessionState {
@@ -125,6 +126,48 @@ public struct SessionState: Sendable, Hashable {
         }
     }
 
-    /// Turn and request events. Stage 9b.
-    private mutating func applyTurnEvent(_ event: AgentEvent) {}
+    /// Turn and request events.
+    private mutating func applyTurnEvent(_ event: AgentEvent) {
+        switch event {
+        case .assistantText, .thinking, .toolCall, .plan:
+            markTurnActive()
+        case .toolResult(let result):
+            markTurnActive()
+            pendingRequests.removeAll { $0.toolCallId == result.toolCallId }
+        case .permissionRequest(let request):
+            addRequest(PendingRequest(id: request.id, kind: .permission, toolCallId: request.toolCallId))
+        case .question(let question):
+            addRequest(PendingRequest(id: question.id, kind: .question, toolCallId: question.toolCallId))
+        case .requestResolved(let resolution):
+            pendingRequests.removeAll { $0.id == resolution.requestId }
+        case .turnEnded(let end):
+            guard phase != .notRunning else { return }
+            turnActive = false
+            pendingRequests = []
+            attention = end.outcome == .failed ? .error : .turnEnded
+        case .agentError:
+            guard phase != .notRunning else { return }
+            attention = .error
+        default:
+            break
+        }
+    }
+
+    /// Output of a running turn. A stopping session stays stopping.
+    private mutating func markTurnActive() {
+        guard phase != .notRunning else { return }
+        if phase == .launching { phase = .alive }
+        turnActive = true
+        if attention == .turnEnded { attention = nil }
+    }
+
+    /// Adds a request; a repeated id is ignored.
+    private mutating func addRequest(_ request: PendingRequest) {
+        guard phase != .notRunning else { return }
+        if phase == .launching { phase = .alive }
+        turnActive = true
+        if !pendingRequests.contains(where: { $0.id == request.id }) {
+            pendingRequests.append(request)
+        }
+    }
 }

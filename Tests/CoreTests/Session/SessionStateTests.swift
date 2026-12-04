@@ -75,3 +75,157 @@ struct SessionStateLifecycleTests {
         #expect(state.cliSessionId == "s1")
     }
 }
+
+@Suite("SessionState: turns and requests")
+struct SessionStateTurnTests {
+    private let launched = AgentEvent.processStarted(ProcessStart())
+    private let started = [AgentEvent.processStarted(ProcessStart()), .userMessage(UserMessage(text: "go"))]
+
+    private func permission(_ id: String, tool: String = "t1") -> AgentEvent {
+        .permissionRequest(PermissionRequest(id: id, toolName: "Bash", toolCallId: tool, input: ["command": "ls"]))
+    }
+
+    private func question(_ id: String) -> AgentEvent {
+        .question(UserQuestion(id: id, toolCallId: "tq", questions: [Question(text: "Which?")]))
+    }
+
+    private func turnEnd(_ outcome: TurnOutcome) -> AgentEvent {
+        .turnEnded(TurnEnd(outcome: outcome))
+    }
+
+    @Test("a completed turn needs the user until acknowledged, then it is idle")
+    func completedTurn() {
+        var state = SessionState.reduce(started + [.assistantText(AssistantText(text: "done")), turnEnd(.completed)])
+        #expect(state.status == .needsYou(.turnEnded))
+        state.acknowledge()
+        #expect(state.status == .idle)
+        state.apply(.userMessage(UserMessage(text: "again")))
+        #expect(state.status == .running)
+    }
+
+    @Test("repeated session info per turn does not change the state")
+    func sessionInfoPerTurnIsIdempotent() {
+        let first = SessionState.reduce(started + [.sessionInfo(SessionInfo(sessionId: "s1")), turnEnd(.completed)])
+        let second = SessionState.reduce(
+            [.sessionInfo(SessionInfo(sessionId: "s1")), .userMessage(UserMessage(text: "next")), turnEnd(.completed)],
+            from: first
+        )
+        #expect(second.status == .needsYou(.turnEnded))
+        #expect(second.cliSessionId == "s1")
+        #expect(second.pendingRequests.isEmpty)
+    }
+
+    @Test("a permission request needs the user, and resolving it returns to running")
+    func permissionRoundTrip() {
+        var state = SessionState.reduce(started + [permission("r1")])
+        #expect(state.status == .needsYou(.permission))
+        state.apply(.requestResolved(RequestResolution(requestId: "r1", outcome: .allowed, decidedBy: .user)))
+        #expect(state.status == .running)
+    }
+
+    @Test("a question needs the user")
+    func questionNeedsUser() {
+        let state = SessionState.reduce(started + [question("q1")])
+        #expect(state.status == .needsYou(.question))
+    }
+
+    @Test("with a question and a permission open, the question is shown first, then the permission")
+    func questionBeforePermission() {
+        var state = SessionState.reduce(started + [question("q1"), permission("r1", tool: "t2")])
+        #expect(state.status == .needsYou(.question))
+        state.apply(.requestResolved(RequestResolution(requestId: "q1", outcome: .answered, decidedBy: .user, answers: ["Which?": "A"])))
+        #expect(state.status == .needsYou(.permission))
+    }
+
+    @Test("a tool result with the matching tool call id resolves the request")
+    func toolResultResolvesRequest() {
+        let state = SessionState.reduce(started + [permission("r1", tool: "t1"), .toolResult(ToolResult(toolCallId: "t1", content: "ok", isError: false))])
+        #expect(state.pendingRequests.isEmpty)
+        #expect(state.status == .running)
+    }
+
+    @Test("acknowledge does not clear an open request")
+    func acknowledgeKeepsRequest() {
+        var state = SessionState.reduce(started + [permission("r1")])
+        state.acknowledge()
+        #expect(state.status == .needsYou(.permission))
+        #expect(state.pendingRequests.count == 1)
+    }
+
+    @Test("a turn end clears open requests")
+    func turnEndClearsRequests() {
+        let state = SessionState.reduce(started + [permission("r1"), turnEnd(.completed)])
+        #expect(state.pendingRequests.isEmpty)
+        #expect(state.status == .needsYou(.turnEnded))
+    }
+
+    @Test("a repeated request id is ignored")
+    func duplicateRequestIgnored() {
+        let state = SessionState.reduce(started + [permission("r1"), permission("r1")])
+        #expect(state.pendingRequests.count == 1)
+    }
+
+    @Test("a failed turn needs the user with an error, which survives output and clears on a new message")
+    func failedTurnErrorModel() {
+        var state = SessionState.reduce(started + [.agentError(AgentError(message: "model missing", code: "model_not_found")), turnEnd(.failed)])
+        #expect(state.status == .needsYou(.error))
+        state.apply(.assistantText(AssistantText(text: "still here")))
+        #expect(state.status == .needsYou(.error))
+        state.apply(.userMessage(UserMessage(text: "retry")))
+        #expect(state.status == .running)
+    }
+
+    @Test("a cancelled turn counts as a turn end, not as an error")
+    func cancelledTurn() {
+        let state = SessionState.reduce(started + [turnEnd(.interrupted)])
+        #expect(state.status == .needsYou(.turnEnded))
+    }
+
+    @Test("a synthetic user message changes nothing")
+    func syntheticMessageIgnored() {
+        var state = SessionState.reduce(started + [turnEnd(.completed)])
+        let before = state
+        state.apply(.userMessage(UserMessage(text: "[interrupt]", isSynthetic: true)))
+        #expect(state == before)
+    }
+
+    @Test("rate limits, stderr and unknown events change nothing")
+    func inertEvents() {
+        var state = SessionState.reduce(started)
+        let before = state
+        state.apply(.rateLimit(RateLimitStatus(status: "allowed")))
+        state.apply(.stderr(StderrLine(text: "warning")))
+        state.apply(.unknown(UnknownEvent(agentKind: .claude, type: "system/status", raw: ["x": 1])))
+        #expect(state == before)
+    }
+
+    @Test("output after a turn end without a user message is running again")
+    func outputAfterTurnEnd() {
+        let state = SessionState.reduce(started + [turnEnd(.completed), .thinking(Thinking(text: ""))])
+        #expect(state.status == .running)
+    }
+
+    @Test("acknowledge after a turn end gives idle")
+    func acknowledgeGivesIdle() {
+        var state = SessionState.reduce([launched])
+        state.apply(.sessionInfo(SessionInfo(sessionId: "s1")))
+        state.apply(.userMessage(UserMessage(text: "go")))
+        state.apply(turnEnd(.completed))
+        state.acknowledge()
+        #expect(state.status == .idle)
+    }
+
+    @Test("acknowledge clears a crash of a stopped session, which becomes stopped")
+    func acknowledgeClearsCrash() {
+        var state = SessionState.restored(status: .needsYou(.crashed), cliSessionId: nil)
+        #expect(state.status == .needsYou(.crashed))
+        state.acknowledge()
+        #expect(state.status == .stopped)
+    }
+
+    @Test("output while the app is stopping keeps the status stopping")
+    func outputWhileStopping() {
+        let state = SessionState.reduce(started + [.stopRequested, .assistantText(AssistantText(text: "bye"))])
+        #expect(state.status == .stopping)
+    }
+}

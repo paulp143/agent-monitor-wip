@@ -81,4 +81,85 @@ struct ClaudeSessionTests {
         let echoed = try #require(try Fake.stderrObjects(snapshot, type: "user").first)
         #expect(echoed == recorded)
     }
+
+    // MARK: T13 - permission responses
+
+    @Test("respond allow writes the control_response and publishes requestResolved")
+    func respondAllowWritesAndResolves() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: .allow(updatedInput: nil), originalInput: try permissionInput()
+        ).line()
+        let expectedValue = try JSONValue(parsing: Data(expected.utf8))
+        #expect(echoes.first == expectedValue)
+        #expect(snapshot.contains(.requestResolved(RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: .user))))
+    }
+
+    @Test("respond to an unknown id throws requestNotPending")
+    func respondToUnknownIdThrows() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, _, _) = try permissionSession(directory)
+        session.start()
+        await #expect(throws: ClaudeSessionError.requestNotPending("missing")) {
+            try await session.respond(to: "missing", with: .deny(message: "no"), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+    }
+
+    @Test("two concurrent responds for one id write exactly one control_response line")
+    func concurrentRespondsWriteOnce() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        async let first = attemptRespond(session, requestId)
+        async let second = attemptRespond(session, requestId)
+        let results = await [first, second]
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(results.filter { $0 == nil }.count == 1)
+        #expect(results.compactMap { $0 } == [.requestNotPending(requestId)])
+        #expect(try Fake.stderrObjects(snapshot, type: "control_response").count == 1)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+    }
+
+    @Test("a pending request is cancelled before processExited when the child exits, and respond then throws")
+    func pendingRequestIsCancelledOnExit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        // The child exits on its own, so the request is still pending at exit.
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exit 0", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        await events.finished()
+        let snapshot = events.snapshot
+        let resolution = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(resolution)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        await #expect(throws: ClaudeSessionError.requestNotPending(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        }
+    }
 }

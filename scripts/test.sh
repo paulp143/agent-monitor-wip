@@ -15,6 +15,7 @@ source "$ROOT/scripts/lib/run.sh"
 DIAG_PATTERN='^/.+:[0-9]+:[0-9]+: (error|warning): |^(xcodebuild: )?error: |^\*\* .* \*\*$'
 
 "$ROOT/scripts/tests/check-core-imports.test.sh" >/dev/null
+"$ROOT/scripts/tests/run-lib.test.sh" >/dev/null
 "$ROOT/scripts/check-core-imports.sh"
 
 RUN_DIR="$(amw_new_run_dir "$ROOT" test)"

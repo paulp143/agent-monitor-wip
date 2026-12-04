@@ -7,9 +7,12 @@
 
 AMW_LOCK_TIMEOUT_S="${AMW_LOCK_TIMEOUT_S:-900}"
 AMW_KEEP_RUNS="${AMW_KEEP_RUNS:-20}"
+[[ $AMW_LOCK_TIMEOUT_S =~ ^(0|[1-9][0-9]{0,8})$ ]] || AMW_LOCK_TIMEOUT_S=900
+[[ $AMW_KEEP_RUNS =~ ^(0|[1-9][0-9]{0,8})$ ]] || AMW_KEEP_RUNS=20
 
 # Creates .build/runs/<YYYYMMDD-hhmmss>-<PID>-<kind>/ and prints its path.
-# Keeps at most AMW_KEEP_RUNS run directories and removes older ones.
+# Keeps the newest AMW_KEEP_RUNS run directories; older ones are removed only if they have been idle
+# for longer than the lock timeout, so active runs of parallel invocations are never deleted.
 amw_new_run_dir() {
     local root="$1" kind="$2"
     local runs="$root/.build/runs"
@@ -17,7 +20,10 @@ amw_new_run_dir() {
     mkdir -p "$dir"
     local old
     find "$runs" -mindepth 1 -maxdepth 1 -type d | sort -r | tail -n +"$((AMW_KEEP_RUNS + 1))" \
-        | while IFS= read -r old; do rm -rf "$old"; done
+        | while IFS= read -r old; do
+            # Remove only if nothing inside changed within the lock timeout (an active run keeps writing its log).
+            if [[ -z "$(find "$old" -mmin -"$(( AMW_LOCK_TIMEOUT_S / 60 + 1 ))" 2>/dev/null | head -n 1)" ]]; then rm -rf "$old"; fi
+          done
     printf '%s\n' "$dir"
 }
 
@@ -30,7 +36,7 @@ amw_with_xcode_lock() {
     shift 2
     local lock="$root/.build/xcodebuild.lock"
     if ! command -v lockf >/dev/null 2>&1; then
-        echo "ERROR: lockf(1) is missing, the scripts only run on macOS" >&2
+        echo "ERROR: lockf(1) is missing, the scripts only run on macOS" >&3
         return 2
     fi
     if ! lockf -k -s -t 0 "$lock" true; then

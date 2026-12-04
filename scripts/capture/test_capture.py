@@ -323,10 +323,12 @@ class CoreTests(unittest.TestCase):
             self.assertEqual(capture.root_problem("/System/Volumes/Data/opt", repo, home), "root too broad")
 
     def test_main_rejects_raw_dir_in_repo(self):
-        raw = os.path.join(capture.REPO_ROOT, "tmp-raw-test")
+        raw = os.path.join(capture.REPO_ROOT, f"tmp-raw-test-{os.getpid()}")
         self.addCleanup(shutil.rmtree, raw, True)
+        sandbox = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, sandbox, True)
         buf = io.StringIO()
-        with contextlib.redirect_stderr(buf):
+        with mock.patch.object(capture, "SANDBOX_ROOT", sandbox), contextlib.redirect_stderr(buf):
             rc = capture.main(
                 ["--provider", "claude", "--scenario", "text", "--dry-run", "--raw-dir", raw]
             )

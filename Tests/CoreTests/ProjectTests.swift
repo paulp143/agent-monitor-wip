@@ -98,7 +98,8 @@ struct ProjectTests {
         }
     }
 
-    @Test("Decoding keeps normalized paths unchanged, including the root", arguments: ["/tmp", "/"])
+    @Test("Decoding keeps normalized paths unchanged, including the root",
+          arguments: ["/tmp", "/", "/a/.hidden", "/a/..b", "/a/b.", "/a/b.."])
     func decodingKeepsNormalizedPath(stored: String) throws {
         let data = try JSONEncoder().encode(stored)
         #expect(try JSONDecoder().decode(Project.self, from: data).path == stored)

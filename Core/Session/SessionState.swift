@@ -146,7 +146,12 @@ public struct SessionState: Sendable, Hashable {
             guard phase != .notRunning else { return }
             turnActive = false
             pendingRequests = []
-            attention = end.outcome == .failed ? .error : .turnEnded
+            // A normal end never replaces an error: the error stays until acknowledge or a new user message (D12, refines D3).
+            if end.outcome == .failed {
+                attention = .error
+            } else if attention != .error {
+                attention = .turnEnded
+            }
         case .agentError:
             guard phase != .notRunning else { return }
             attention = .error

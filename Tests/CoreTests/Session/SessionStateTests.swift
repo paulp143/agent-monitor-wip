@@ -183,6 +183,38 @@ struct SessionStateTurnTests {
         #expect(state.status == .running)
     }
 
+    @Test("an error survives a completed turn end (refines D3, D12)")
+    func errorSurvivesCompletedTurnEnd() {
+        let state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.completed)])
+        #expect(state.status == .needsYou(.error))
+    }
+
+    @Test("an error survives an interrupted turn end (refines D3, D12)")
+    func errorSurvivesInterruptedTurnEnd() {
+        let state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.interrupted)])
+        #expect(state.status == .needsYou(.error))
+    }
+
+    @Test("a failed turn end keeps the error (refines D3, D12)")
+    func errorSurvivesFailedTurnEnd() {
+        let state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.failed)])
+        #expect(state.status == .needsYou(.error))
+    }
+
+    @Test("acknowledge clears an error that survived a completed turn end")
+    func acknowledgeClearsErrorAfterCompletedTurnEnd() {
+        var state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.completed)])
+        state.acknowledge()
+        #expect(state.status == .idle)
+    }
+
+    @Test("a user message clears an error that survived a completed turn end")
+    func userMessageClearsErrorAfterCompletedTurnEnd() {
+        var state = SessionState.reduce(started + [.agentError(AgentError(message: "boom")), turnEnd(.completed)])
+        state.apply(.userMessage(UserMessage(text: "retry")))
+        #expect(state.status == .running)
+    }
+
     @Test("a cancelled turn counts as a turn end, not as an error")
     func cancelledTurn() {
         let state = SessionState.reduce(started + [turnEnd(.interrupted)])

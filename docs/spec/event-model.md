@@ -27,6 +27,7 @@ One record is one line in `<session-id>.jsonl` (D6):
 ### Decoding never loses data
 
 - An unknown `kind`, a missing `data`, or a payload that does not decode becomes `.unknown(UnknownEvent)`. Its `raw` is the complete event object.
+- An `.unknown` event is written back with kind `"unknown"` and keeps its original kind in `UnknownEvent.type`. Records are append-only and are never rewritten; a future reader upgrades from `type` and `raw`.
 - A record without `v`, `ts`, or an `event` object throws.
 - A `v` above the current version is decoded best effort.
 

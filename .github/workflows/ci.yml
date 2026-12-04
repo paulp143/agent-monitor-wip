@@ -1,0 +1,103 @@
+# Continuous integration: script checks, Python harness tests, Debug/Release builds and unit tests.
+# Runs on GitHub-hosted macOS runners only; the project needs the macOS 26 SDK or newer (Xcode >= 26).
+# Third-party code is limited to actions/checkout and actions/upload-artifact, pinned by commit SHA.
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per commit on main, so every main commit gets a complete run;
+  # superseded runs on branches and PRs are cancelled.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    # Explicit bash gives `bash --noprofile --norc -eo pipefail {0}` instead of the default without pipefail.
+    shell: bash
+
+jobs:
+  scripts:
+    name: Scripts and harness
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          python3 --version
+          command -v lockf
+
+      - name: Core import check
+        run: scripts/check-core-imports.sh
+
+      - name: Shell tests
+        run: |
+          scripts/tests/check-core-imports.test.sh
+          scripts/tests/run-lib.test.sh
+
+      - name: Python harness tests
+        run: python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v
+
+  xcode:
+    name: Build and test
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # Same Xcode build as the local reference toolchain (Xcode 27.2, 27B52; the image default is 27.1).
+      # DEVELOPER_DIR selects it for xcodebuild, xcrun and the /usr/bin shims without sudo xcode-select.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::$DEVELOPER_DIR is missing on this runner image. Installed Xcodes:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          xcodebuild -version
+          swift --version
+
+      # Step timeouts (below the job timeout) make a hang fail the step, so the log upload still runs.
+      - name: Build (Debug)
+        timeout-minutes: 8
+        run: scripts/build.sh
+
+      - name: Build (Release)
+        timeout-minutes: 8
+        run: CONFIGURATION=Release scripts/build.sh
+
+      - name: Test
+        timeout-minutes: 8
+        run: scripts/test.sh
+
+      - name: Upload logs and test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-runs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

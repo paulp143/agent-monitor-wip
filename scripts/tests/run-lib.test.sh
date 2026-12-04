@@ -93,6 +93,23 @@ new_d="$(AMW_KEEP_RUNS=1 AMW_LOCK_TIMEOUT_S=900 bash -c 'source "$1"; amw_new_ru
 expected_d="$(printf '%s\n' "$(basename "$new_d")" "20200101-000001-2-a" | sort)"
 check "(d) active run with old dir mtime" "$expected_d" "$(list_runs "$runs_d")"
 
+# (e) amw_count_test_cases counts a test-case line that xcodebuild split with its own message,
+# and does not count suite lines.
+log_e="$tmp/e.log"
+cat >"$log_e" <<'LOG'
+Test suite 'LineSplitterTests' started on 'My Mac - xctest (1)'
+Test case 'LineSplitterTests/splitsOnNewlineOnly()' passed on 'My Mac - xctest (1)' (0.001 seconds)
+Test case 'ChildProcessIOTests/deliversVeryLongLine2026-12-04 11:46:27.375 xcodebuild[1:2] note from xcodebuild
+()' passed on 'My Mac - xctest (1)' (0.200 seconds)
+Test case 'ProjectTests/decodingKeepsNormalizedPath(stored:)' passed on 'My Mac - xctest (1)' (0.000 seconds)
+Test case 'ProjectTests/decodingKeepsNormalizedPath(stored:)' passed on 'My Mac - xctest (1)' (0.000 seconds)
+Test case 'AgentKindTests/rawValuesAreStable()' failed on 'My Mac - xctest (1)' (0.000 seconds)
+Test suite 'LineSplitterTests' passed on 'My Mac - xctest (1)'
+LOG
+check "(e) passed count with split line" "4" "$(bash -c 'source "$1"; amw_count_test_cases "$2" passed' sh "$LIB" "$log_e")"
+check "(e) failed count" "1" "$(bash -c 'source "$1"; amw_count_test_cases "$2" failed' sh "$LIB" "$log_e")"
+check "(e) empty log" "0" "$(bash -c 'source "$1"; amw_count_test_cases "$2" passed' sh "$LIB" /dev/null)"
+
 if [[ $failed -ne 0 ]]; then
     echo "RUN-LIB TEST FAILED ($failed of $cases cases)" >&2
     exit 1

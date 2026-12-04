@@ -56,3 +56,13 @@ amw_with_xcode_lock() {
 amw_lock_missed() {
     [[ ! -e "$1/.lock-acquired" ]]
 }
+
+# amw_count_test_cases <log> <passed|failed>: number of Swift Testing cases with that result in the log.
+# Counts occurrences of "()' passed on '" instead of lines starting with "Test case": xcodebuild can write
+# its own messages into the middle of a test-case line, which splits it so the line no longer starts with
+# "Test case" (observed: 429 instead of 430). Test-case names always end with ")"; suite names do not.
+amw_count_test_cases() {
+    local count
+    count="$(grep -aoE "\)' $2 on '" "$1" | wc -l)" || count=0
+    printf '%s\n' "$((count))"
+}

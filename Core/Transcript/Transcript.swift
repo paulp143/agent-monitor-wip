@@ -12,7 +12,8 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
     case permission(id: Int, request: PermissionRequest, resolution: RequestResolution?, superseded: Bool)
     case question(id: Int, question: UserQuestion, resolution: RequestResolution?, superseded: Bool)
     case turnEnd(id: Int, end: TurnEnd)
-    case error(id: Int, message: String)
+    /// An error. `code` is the `AgentError.code` of the CLI, or a `HostNoticeCode` raw value for a host failure.
+    case error(id: Int, message: String, code: String?)
     case lifecycle(id: Int, code: LifecycleNoticeCode)
     /// Consecutive stderr and unknown events.
     case diagnostics(id: Int, lines: [String])
@@ -20,7 +21,7 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
     public var id: Int {
         switch self {
         case .user(let id, _, _), .assistant(let id, _), .thinking(let id, _), .tool(let id, _, _),
-             .permission(let id, _, _, _), .question(let id, _, _, _), .turnEnd(let id, _), .error(let id, _),
+             .permission(let id, _, _, _), .question(let id, _, _, _), .turnEnd(let id, _), .error(let id, _, _),
              .lifecycle(let id, _), .diagnostics(let id, _):
             id
         }
@@ -70,7 +71,7 @@ public struct Transcript: Sendable, Hashable {
             supersedeUnresolvedRequests()
             add { .turnEnd(id: $0, end: end) }
         case .agentError(let error):
-            add { .error(id: $0, message: error.message) }
+            add { .error(id: $0, message: error.message, code: error.code) }
         case .stderr(let line):
             appendDiagnostics(line.text)
         case .processStarted:
@@ -81,7 +82,7 @@ public struct Transcript: Sendable, Hashable {
             supersedeUnresolvedRequests()
             add { .lifecycle(id: $0, code: .processExited) }
         case .launchFailed(let failure):
-            add { .error(id: $0, message: failure.message) }
+            add { .error(id: $0, message: failure.message, code: HostNoticeCode.launchFailed.rawValue) }
         case .unknown(let unknown):
             appendDiagnostics("unknown event: \(unknown.type ?? "none")")
         }

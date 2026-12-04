@@ -1,0 +1,13 @@
+import Foundation
+
+/// Stable code of a warning or failure the host (`SessionStore`) publishes, carried in `AgentError.code` or in a
+/// transcript `error` item. The App maps each code to its UI text; Core carries no UI text.
+/// The raw values are persisted-stable: do not rename them.
+public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
+    /// The agent process could not be started (`launchFailed`).
+    case launchFailed = "host.launchFailed"
+    /// A record could not be appended to the session log.
+    case logWriteFailed = "host.logWriteFailed"
+    /// The session metadata could not be written.
+    case metadataWriteFailed = "host.metadataWriteFailed"
+}

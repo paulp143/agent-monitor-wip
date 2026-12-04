@@ -171,7 +171,7 @@ public actor SessionStore {
         guard let entry = entries[id] else { return }
         entry.state.acknowledge()
         if !persistMetadataIfChanged(entry, movesPendingId: false) {
-            publishWarning(.init(message: "Writing the session metadata failed.", code: "host.metadataWriteFailed"), entry)
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
         }
         broadcast.yield(.snapshot(snapshot(entry)))
     }
@@ -334,10 +334,10 @@ public actor SessionStore {
         broadcast.yield(.snapshot(snapshot(entry)))
 
         if !logged {
-            publishWarning(.init(message: "Writing the session log failed.", code: "host.logWriteFailed"), entry)
+            publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
         }
         if !saved {
-            publishWarning(.init(message: "Writing the session metadata failed.", code: "host.metadataWriteFailed"), entry)
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
         }
     }
 

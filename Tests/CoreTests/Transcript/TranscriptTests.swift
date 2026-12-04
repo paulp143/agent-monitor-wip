@@ -102,6 +102,26 @@ struct TranscriptTests {
         ])
     }
 
+    @Test("an error item keeps its code: host notices keep their host code, agent errors theirs")
+    func errorKeepsCode() {
+        let transcript = fold([
+            .agentError(AgentError(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue)),
+            .agentError(AgentError(message: "Model not found.", code: "model_not_found")),
+            .launchFailed(LaunchFailure(message: "Claude could not be started: missing")),
+        ])
+
+        #expect(transcript.items == [
+            .error(id: 1, message: "Writing the session log failed.", code: "host.logWriteFailed"),
+            .error(id: 2, message: "Model not found.", code: "model_not_found"),
+            .error(id: 3, message: "Claude could not be started: missing", code: HostNoticeCode.launchFailed.rawValue),
+        ])
+    }
+
+    @Test("the host notice codes have stable raw values")
+    func hostNoticeCodeRawValues() {
+        #expect(HostNoticeCode.allCases.map(\.rawValue) == ["host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed"])
+    }
+
     @Test("the lifecycle notice codes have stable raw values")
     func lifecycleNoticeCodeRawValues() {
         #expect(LifecycleNoticeCode.allCases.map(\.rawValue) == ["processStarted", "stopRequested", "processExited"])

@@ -16,6 +16,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 - All build products live in `.build/` (gitignored). The app is at `.build/DerivedData/Build/Products/Debug/AgentMonitorWhip.app`.
 - Before every commit, `scripts/build.sh && scripts/test.sh` must be green. Exception: a deliberately red test commit in the TDD flow when the plan calls for it.
 - The Python capture harness from S0 is independent of the app. Its tests: `python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v`.
+- D11 smoke check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh` build the app, check the hardened runtime flag (and no `get-task-allow` in Release) and spawn `/bin/echo` from a copy of the signed bundle via `--spawn-smoke`. Run both before committing changes to signing settings, `Config/`, `App/SpawnSmoke.swift` or `Core/ProcessHosting/`. CI does not run them yet (follow-up on feat/ci).
 
 ## Module layout
 | Folder | Target | Contents |
@@ -24,6 +25,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 | `Core/` | `AgentMonitorCore` (framework) | Platform-independent logic: models, protocol parsers, rules, storage. |
 | `Tests/CoreTests/` | `AgentMonitorCoreTests` | Unit tests for Core with Swift Testing. |
 | `Tests/Fixtures/` | no target | Redacted CLI recordings from S0. Tests load them by path relative to `#filePath`. |
+| `Config/` | no target | Code-signing entitlements, referenced by `CODE_SIGN_ENTITLEMENTS` (not a synchronized group). |
 
 ## Conventions
 - **Language:** docs, code comments, docstrings, test names and descriptions, script and tool output, commit messages, issues and PRs are English. Only user-facing app UI text (e.g. in `App/ContentView.swift`) is German.
@@ -32,12 +34,17 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 - **Swift 6** with strict concurrency, warnings are errors. No `@unchecked Sendable`, `nonisolated(unsafe)` or `@preconcurrency` without a justification in a comment.
 - The app target is `@MainActor`-isolated by default, Core is not. Public Core types are `Sendable`.
 - **Core imports no UI frameworks** (SwiftUI, SwiftUICore, AppKit, UIKit, Cocoa). `scripts/check-core-imports.sh` enforces this.
-  - Platform access is defined as protocols in Core. Implementations that only need Foundation (`Process`, `Pipe`, `FileManager`) may live in Core and are tested there.
+  - Platform access is defined as protocols in Core. Implementations that only need Foundation or Darwin (`posix_spawn`, pipes, `FileManager`) may live in Core and are tested there.
   - Implementations that need an app bundle or UI frameworks (UserNotifications, AppKit, SwiftUI) live in App. Core tests run without a host app.
 - **Tests are mandatory** for all Core logic. The framework is Swift Testing (`import Testing`, `@Test`, `#expect`), not XCTest.
   - Swift Testing runs tests in parallel. A test that creates files uses its own directory with a UUID in its name and removes it with `defer`. No fixed paths like `/tmp/demo`.
+  - Tests that start child processes use only fake children (`/bin/sh -c`, `/bin/cat`, …) and the `.reapsChildProcesses` suite trait, so no process outlives its test. Never start the real `claude` or `agy` in tests.
 - **Project paths are canonical (D10):** `Project(directory:)` resolves via `realpath(3)`, never via `URL.resolvingSymlinksInPath()` (that strips `/private`). Stored paths are not normalized again when loaded.
 - **No external dependencies:** no SPM packages, no CocoaPods, no Homebrew tools in the build.
-- **No App Sandbox** and no entitlements file. Hardened Runtime is off until S3 (D11). Signing is ad hoc ("Sign to Run Locally", `CODE_SIGN_IDENTITY = "-"`), without a team.
+- **No App Sandbox.** Signing is ad hoc ("Sign to Run Locally", `CODE_SIGN_IDENTITY = "-"`), without a team.
+- **Hardened Runtime is on for the app (D11).** The only entitlement is `com.apple.security.cs.disable-library-validation` in `Config/AgentMonitorWhip.entitlements`: without a Team ID, library validation rejects the embedded ad-hoc-signed `AgentMonitorCore.framework` (dyld: "different Team IDs").
+  - Debug sets `OTHER_CODE_SIGN_FLAGS = $(inherited) --options=runtime`, because Xcode omits the runtime flag for ad-hoc `-Onone` builds (verified with Xcode 27.2: without it the Debug signature is `flags=0x2(adhoc)`).
+  - Release sets `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO`, so it carries no `get-task-allow` (that would allow `DYLD_*` injection again).
+  - Do not add entitlements without amending D11.
 - The deployment target is macOS 26.0.
 - Never commit files from `.build/` or raw recordings from `$S0_RAW_ROOT`.

@@ -41,7 +41,7 @@ When quitting, the app stops all agents cleanly. At the next start they appear a
 - Xcode project with three targets: App, Core framework, tests. Built via `xcodebuild`.
 - No external dependencies.
 - No App Sandbox, because it prevents starting the CLIs.
-- Locally signed, no distribution via the App Store.
+- Signed locally ad hoc (no team), no distribution via the App Store. Hardened Runtime and the single entitlement: see D11.
 
 ## D9: Todos (2026-12-03)
 The chat view shows todos collapsibly, insofar as the respective CLI delivers them in a structured way, e.g. as an ACP-`plan` update for agy.
@@ -53,7 +53,14 @@ The project path is determined canonically via `realpath(3)`. Symlinks are resol
 Reason: Claude Code and agy always report their working directory as a physical path.
 Persisted paths (D6) are not normalized again when loaded.
 
-## D11: Hardened Runtime from S3 (2026-12-03, supplements D8)
+## D11: Hardened Runtime from S3 (2026-12-03, amended 2026-12-04, supplements D8)
 The Hardened Runtime is switched on with S3 (`ENABLE_HARDENED_RUNTIME = YES`), the step in which the app starts agent processes for the first time.
-Starting child processes remains possible this way. Code injection via DYLD is blocked.
+Starting child processes remains possible this way. Code injection via DYLD is blocked in Release builds.
 Note: Agents inherit the TCC permissions of the app, therefore the app does not get Full Disk Access.
+
+Amendment 2026-12-04 (user decision): the app has exactly one entitlement, `com.apple.security.cs.disable-library-validation`, in `Config/AgentMonitorWhip.entitlements`.
+- Reason: with ad-hoc signing there is no Team ID, so library validation rejects the app's own embedded `AgentMonitorCore.framework` and the app aborts at launch (dyld: "different Team IDs").
+- Release sets `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO`, so it carries no `get-task-allow`. With it, `DYLD_INSERT_LIBRARIES` injection would work again.
+- Debug keeps `get-task-allow` for the debugger and sets `OTHER_CODE_SIGN_FLAGS = $(inherited) --options=runtime`, because Xcode leaves the runtime flag off for ad-hoc `-Onone` builds.
+- Rejected: `RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION = YES` (Xcode injects `get-task-allow` with it), a development team (none configured), linking Core statically (structural change; the Debug debug dylib would still be rejected).
+- Check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh`.

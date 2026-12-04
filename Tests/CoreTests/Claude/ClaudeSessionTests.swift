@@ -26,6 +26,14 @@ struct ClaudeSessionTests {
         return try #require(request["request"]?["input"])
     }
 
+    /// The `control_request` input of the ask_user recording, needed to compare the echoed answer.
+    private func questionInput() throws -> JSONValue {
+        let request = try #require(try ClaudeFixture.outLines("ask_user").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        return try #require(request["request"]?["input"])
+    }
+
     /// The error of a `respond` call, or `nil` if it succeeded.
     private func attemptRespond(_ session: ClaudeSession, _ requestId: String) async -> ClaudeSessionError? {
         do {
@@ -316,6 +324,54 @@ struct ClaudeSessionTests {
         await session.waitUntilFinished()
         await events.finished()
         #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("respond with an answer to a question echoes the answers and resolves as answered")
+    func answerToQuestionIsEchoedAndResolved() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try questionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "question" } }
+        let answers = ["Do you prefer red or blue?": "Blue"]
+        try await session.respond(to: requestId, with: .answer(answers), decidedBy: .user, ruleId: nil)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: .answer(answers), originalInput: try questionInput()
+        ).line()
+        #expect(echoes.first == (try JSONValue(parsing: Data(expected.utf8))))
+        let resolution = RequestResolution(requestId: requestId, outcome: .answered, decidedBy: .user, answers: answers)
+        #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
+    }
+
+    @Test("respond with deny(message:) echoes the denial and resolves as denied with the message and rule id")
+    func denyPermissionIsEchoedAndResolved() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        let decision = ClaudeRequestDecision.deny(message: "Not in this project")
+        try await session.respond(to: requestId, with: decision, decidedBy: .autoRule, ruleId: "r1")
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: decision, originalInput: try permissionInput()
+        ).line()
+        #expect(echoes.first == (try JSONValue(parsing: Data(expected.utf8))))
+        let resolution = RequestResolution(
+            requestId: requestId, outcome: .denied, decidedBy: .autoRule, message: "Not in this project", ruleId: "r1"
+        )
+        #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
     }
 
     // MARK: T14 - interrupt, stop, order

@@ -1,0 +1,63 @@
+import Foundation
+
+/// What a Claude Code process is started with.
+public struct ClaudeLaunchOptions: Sendable, Hashable {
+    /// Working directory of the process (canonical path, D10).
+    public var project: Project
+    /// CLI session id of a new session (`--session-id`). Ignored if `resumeSessionId` is set.
+    public var sessionId: String?
+    /// CLI session id to continue (`--resume`). Wins over `sessionId`: the two flags are exclusive.
+    public var resumeSessionId: String?
+    /// Model alias or name (`--model`); `nil` leaves the CLI default.
+    public var model: String?
+
+    public init(project: Project, sessionId: String? = nil, resumeSessionId: String? = nil, model: String? = nil) {
+        self.project = project
+        self.sessionId = sessionId
+        self.resumeSessionId = resumeSessionId
+        self.model = model
+    }
+}
+
+/// Builds the launch of a Claude Code process in stream-json mode.
+public enum ClaudeLaunch {
+    /// The argv after the executable (OPEN-7, decided): isolation flags and permissions through the stdio tool.
+    /// Deliberately no permission mode, no bypass mode and no budget flag.
+    public static func arguments(_ options: ClaudeLaunchOptions) -> [String] {
+        var arguments = [
+            "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--setting-sources", "project",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--permission-prompts", "host",
+            "--permission-prompt-tool", "stdio",
+        ]
+        if let model = options.model {
+            arguments += ["--model", model]
+        }
+        if let resume = options.resumeSessionId {
+            arguments += ["--resume", resume]
+        } else if let session = options.sessionId {
+            arguments += ["--session-id", session]
+        }
+        return arguments
+    }
+
+    /// The complete launch configuration. `environment` is the final child environment: it is not merged with
+    /// anything here (the App adds `ProcessEnvironment.accountOverrides` in S5).
+    public static func configuration(
+        executablePath: String,
+        options: ClaudeLaunchOptions,
+        environment: [String: String]
+    ) -> ProcessLaunchConfiguration {
+        ProcessLaunchConfiguration(
+            executablePath: executablePath,
+            arguments: arguments(options),
+            workingDirectory: options.project.path,
+            environment: environment
+        )
+    }
+}

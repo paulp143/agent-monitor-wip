@@ -63,7 +63,7 @@ public struct ExecutableLocator: Sendable {
     ) -> ExecutableLocator {
         let home = account?.homeDirectory ?? environment["HOME"] ?? NSHomeDirectory()
         let searchPath = ProcessEnvironment.defaultSearchPath(home: home)
-        let overrides = account.map(ProcessEnvironment.accountOverrides) ?? [:]
+        let overrides = account.map { ProcessEnvironment.accountOverrides($0) } ?? [:]
         return ExecutableLocator(
             searchDirectories: searchPath,
             loginShell: LoginShellLookup(

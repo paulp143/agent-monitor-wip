@@ -25,6 +25,19 @@ struct UserAccountTests {
         #expect(overrides == ["HOME": "/Users/account"])
     }
 
+    @Test("SHELL is the validated shell: an unlisted account shell gives the fallback, a listed one is kept")
+    func accountShellIsValidatedAgainstAllowedShells() throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let listed = directory + "/bin/bash"
+        let shellsFile = directory + "/shells"
+        try [listed].joined(separator: "\n").appending("\n").write(toFile: shellsFile, atomically: true, encoding: .utf8)
+        let unlisted = UserAccount(homeDirectory: directory, loginShell: directory + "/evil/zsh")
+        let keptShell = UserAccount(homeDirectory: directory, loginShell: listed)
+        #expect(ProcessEnvironment.accountOverrides(unlisted, allowedShellsFile: shellsFile)["SHELL"] == "/bin/zsh")
+        #expect(ProcessEnvironment.accountOverrides(keptShell, allowedShellsFile: shellsFile)["SHELL"] == listed)
+    }
+
     @Test("the current account has an absolute home directory")
     func currentAccountIsAbsolute() throws {
         let account = try #require(UserAccount.current())

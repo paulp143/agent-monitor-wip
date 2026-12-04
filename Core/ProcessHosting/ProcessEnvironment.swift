@@ -33,10 +33,12 @@ public enum ProcessEnvironment {
 
     /// `HOME` and, if the account has one, `SHELL` from the user database. Meant as `overrides` of `make`, so
     /// the values win over the base environment and cannot be redirected with `launchctl setenv`.
-    public static func accountOverrides(_ account: UserAccount) -> [String: String] {
+    /// `SHELL` is the shell that `LoginShellLookup` actually runs (`effectiveShell`): the account's shell only if
+    /// it is listed in `allowedShellsFile`, otherwise the fallback shell.
+    public static func accountOverrides(_ account: UserAccount, allowedShellsFile: String = "/etc/shells") -> [String: String] {
         var overrides = ["HOME": account.homeDirectory]
         if let shell = account.loginShell {
-            overrides["SHELL"] = shell
+            overrides["SHELL"] = LoginShellLookup.resolvedShell(shell, allowedShellsFile: allowedShellsFile)
         }
         return overrides
     }

@@ -7,8 +7,14 @@
 
 AMW_LOCK_TIMEOUT_S="${AMW_LOCK_TIMEOUT_S:-900}"
 AMW_KEEP_RUNS="${AMW_KEEP_RUNS:-20}"
-[[ $AMW_LOCK_TIMEOUT_S =~ ^(0|[1-9][0-9]{0,8})$ ]] || AMW_LOCK_TIMEOUT_S=900
-[[ $AMW_KEEP_RUNS =~ ^(0|[1-9][0-9]{0,8})$ ]] || AMW_KEEP_RUNS=20
+if ! [[ $AMW_LOCK_TIMEOUT_S =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+    echo "WARNING: ignoring invalid AMW_LOCK_TIMEOUT_S='$AMW_LOCK_TIMEOUT_S', using 900" >&2
+    AMW_LOCK_TIMEOUT_S=900
+fi
+if ! [[ $AMW_KEEP_RUNS =~ ^(0|[1-9][0-9]{0,8})$ ]]; then
+    echo "WARNING: ignoring invalid AMW_KEEP_RUNS='$AMW_KEEP_RUNS', using 20" >&2
+    AMW_KEEP_RUNS=20
+fi
 
 # Creates .build/runs/<YYYYMMDD-hhmmss>-<PID>-<kind>/ and prints its path.
 # Keeps the newest AMW_KEEP_RUNS run directories; older ones are removed only if they have been idle

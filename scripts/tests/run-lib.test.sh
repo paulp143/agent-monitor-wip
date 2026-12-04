@@ -42,9 +42,23 @@ list_runs() {
     ls -1 "$1" | sort
 }
 
-# (a) Invalid numeric settings fall back to the defaults.
-got="$(AMW_KEEP_RUNS=abc AMW_LOCK_TIMEOUT_S=x bash -c 'source "$1"; printf "%s %s" "$AMW_KEEP_RUNS" "$AMW_LOCK_TIMEOUT_S"' sh "$LIB")"
+# settings <keep-runs> <lock-timeout>: prints the effective values; the child's stderr goes to $tmp/a.err.
+settings() {
+    AMW_KEEP_RUNS="$1" AMW_LOCK_TIMEOUT_S="$2" bash -c 'source "$1"; printf "%s %s" "$AMW_KEEP_RUNS" "$AMW_LOCK_TIMEOUT_S"' sh "$LIB" 2>"$tmp/a.err"
+}
+
+# (a) Invalid numeric settings fall back to the defaults, with a warning on stderr.
+got="$(settings abc x)"
 check "(a) validation" "20 900" "$got"
+warn_keep=no; grep -q "WARNING: ignoring invalid AMW_KEEP_RUNS" "$tmp/a.err" && warn_keep=yes
+warn_lock=no; grep -q "WARNING: ignoring invalid AMW_LOCK_TIMEOUT_S" "$tmp/a.err" && warn_lock=yes
+check "(a) warning AMW_KEEP_RUNS" "yes" "$warn_keep"
+check "(a) warning AMW_LOCK_TIMEOUT_S" "yes" "$warn_lock"
+got="$(settings 5 60)"
+check "(a) valid values" "5 60" "$got"
+check "(a) no warning for valid values" "" "$(cat "$tmp/a.err")"
+got="$(settings 0999 -5)"
+check "(a) leading zero and negative" "20 900" "$got"
 
 # (b) With AMW_KEEP_RUNS=1, old run directories beyond the limit are removed, fresh ones are kept.
 root_b="$tmp/b"
@@ -67,6 +81,17 @@ make_fresh_run "$runs_c" "20990101-000002-3-a"
 new_c="$(AMW_KEEP_RUNS=1 AMW_LOCK_TIMEOUT_S=900 bash -c 'source "$1"; amw_new_run_dir "$2" test' sh "$LIB" "$root_c")"
 expected_c="$(printf '%s\n' "$(basename "$new_c")" "20990101-000000-1-a" "20990101-000001-2-a" "20990101-000002-3-a" | sort)"
 check "(c) recent kept" "$expected_c" "$(list_runs "$runs_c")"
+
+# (d) With AMW_KEEP_RUNS=1, an active run whose own directory mtime is old is kept: it has a fresh file inside.
+root_d="$tmp/d"
+runs_d="$root_d/.build/runs"
+mkdir -p "$runs_d"
+make_old_run "$runs_d" "20200101-000000-1-a"
+make_fresh_run "$runs_d" "20200101-000001-2-a"
+touch -t 202001010000 "$runs_d/20200101-000001-2-a"
+new_d="$(AMW_KEEP_RUNS=1 AMW_LOCK_TIMEOUT_S=900 bash -c 'source "$1"; amw_new_run_dir "$2" test' sh "$LIB" "$root_d")"
+expected_d="$(printf '%s\n' "$(basename "$new_d")" "20200101-000001-2-a" | sort)"
+check "(d) active run with old dir mtime" "$expected_d" "$(list_runs "$runs_d")"
 
 if [[ $failed -ne 0 ]]; then
     echo "RUN-LIB TEST FAILED ($failed of $cases cases)" >&2

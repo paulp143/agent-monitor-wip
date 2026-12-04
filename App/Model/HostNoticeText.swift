@@ -13,6 +13,7 @@ enum HostNoticeText {
         case .launchFailed: return "Claude konnte nicht gestartet werden."
         case .logWriteFailed: return "Das Session-Log konnte nicht geschrieben werden."
         case .metadataWriteFailed: return "Die Session-Daten konnten nicht gespeichert werden."
+        case .stdinWriteFailed: return "Der Prompt konnte nicht an Claude übergeben werden."
         }
     }
 }

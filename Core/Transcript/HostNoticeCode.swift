@@ -10,4 +10,6 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case logWriteFailed = "host.logWriteFailed"
     /// The session metadata could not be written.
     case metadataWriteFailed = "host.metadataWriteFailed"
+    /// The prompt could not be written to the agent's stdin (published by `ClaudeSession`).
+    case stdinWriteFailed = "host.stdinWriteFailed"
 }

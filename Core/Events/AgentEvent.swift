@@ -20,8 +20,8 @@ public enum AgentEvent: Sendable, Hashable {
     case stopRequested                         // "stopRequested", data {}
     case processExited(ProcessExit)            // "processExited"
     case launchFailed(LaunchFailure)           // "launchFailed"
-    /// An error the store itself publishes (a failed log or metadata write). Only `SessionStore` creates it and it is never
-    /// logged, so a CLI event can never carry the host origin. Its kind is "hostNotice".
+    /// An error the app itself publishes: a failed log or metadata write (`SessionStore`, never logged) or a failed prompt
+    /// write (`ClaudeSession`). The CLI never produces it, so a CLI event can never carry the host origin. Its kind is "hostNotice".
     case hostNotice(AgentError)
     case unknown(UnknownEvent)                 // "unknown"
 

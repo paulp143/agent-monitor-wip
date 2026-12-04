@@ -91,6 +91,31 @@ struct ClaudeSessionTests {
         #expect(echoed == recorded)
     }
 
+    @Test("a failed prompt write is a host notice with its host code, not a CLI agentError")
+    func failedPromptWritePublishesHostNotice() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let marker = directory + "/prompt-failed"
+        // Closes its end of stdin and says so, so the prompt write gets EPIPE. It stays alive until the test creates the
+        // marker file, which happens only after send(prompt:) has thrown.
+        let script = "exec 0<&-; echo ready; while [ ! -e \"$1\" ]; do sleep 0.01; done"
+        let session = ClaudeSession(process: try Fake.launch(script, files: [marker]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "unknown" } }
+        await #expect(throws: ClaudeSessionError.writeFailed(errno: EPIPE)) {
+            try await session.send(prompt: "Reply with ok.")
+        }
+        try Data().write(to: URL(fileURLWithPath: marker))
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let notice = AgentEvent.hostNotice(AgentError(message: "Writing the prompt to Claude failed.", code: "host.stdinWriteFailed"))
+        #expect(snapshot.contains(notice))
+        #expect(!snapshot.contains { $0.kind == "agentError" })
+    }
+
     // MARK: T13 - permission responses
 
     @Test("waitUntilFinished before start starts the session and returns after processExited")

@@ -20,7 +20,7 @@ public enum ClaudeSessionError: Error, Sendable, Hashable {
 /// serial writer of its stdin, and the source of the `AgentEvent`s of the session.
 ///
 /// Callers subscribe first, then call `start()`, so that no subscriber misses `processStarted` or early output.
-/// Calls made before `start()` are queued and written once the session runs. The session publishes `processExited`
+/// `send(prompt:)`, `interrupt()` and `stop(_:)` start the session if it is not started yet. The session publishes `processExited`
 /// last, after every pending request was resolved as cancelled, and then finishes all subscriber streams.
 /// Stdin stays open while a request is pending; only `stop(_:)` closes it.
 public final class ClaudeSession: Sendable {
@@ -77,9 +77,11 @@ public final class ClaudeSession: Sendable {
         Task { await self.runLifecycle(sender: sender) }
     }
 
-    /// Sends a user prompt. Publishes `userMessage` before the write, so it precedes Claude's output.
+    /// Sends a user prompt. Starts the session if it is not started yet, so `processStarted` precedes the
+    /// `userMessage`, which is published before the write and therefore precedes Claude's output.
     /// - Throws: `ClaudeSessionError.stdinClosed` or `.writeFailed` if the write fails; an `agentError` is published too.
     public func send(prompt: String) async throws(ClaudeSessionError) {
+        start()
         let line: String
         do {
             line = try ClaudeInput.userMessage(prompt).line()
@@ -133,9 +135,11 @@ public final class ClaudeSession: Sendable {
         try result.get()
     }
 
-    /// Sends an interrupt request. The interrupt flag is set before the line is queued, so the `result` Claude
-    /// writes for the cancelled turn is `interrupted`.
+    /// Sends an interrupt request. Starts the session if it is not started yet, because the write waits for the
+    /// sender. The interrupt flag is set before the line is queued, so the `result` Claude writes for the cancelled
+    /// turn is `interrupted`.
     public func interrupt() async throws(ClaudeSessionError) {
+        start()
         let requestId = state.withLock { state -> String in
             state.interruptCount += 1
             state.mapper.noteInterruptRequested()

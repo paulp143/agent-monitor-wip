@@ -84,6 +84,42 @@ struct ClaudeSessionTests {
 
     // MARK: T13 - permission responses
 
+    @Test("send before start publishes processStarted before the userMessage")
+    func sendBeforeStartPublishesProcessStartedFirst() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        let prompt = "first prompt"
+        let sending = Task { try await session.send(prompt: prompt) }
+        try await events.waitUntil { $0.contains { $0.kind == "userMessage" } }
+        let beforeStart = events.snapshot.map(\.kind)
+        // A no-op once send has started the session; without it the send below would wait forever.
+        session.start()
+        #expect(beforeStart.first == "processStarted")
+        try await sending.value
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+    }
+
+    @Test("interrupt before start does not hang and writes the interrupt line")
+    func interruptBeforeStartWrites() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        try await ProcessTestSupport.withTimeout(.seconds(10)) {
+            try await session.interrupt()
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(Fake.stderrTexts(events.snapshot).first == (try ClaudeInput.interrupt(requestId: "amw-int-1").line()))
+    }
+
     @Test("respond allow writes the control_response and publishes requestResolved")
     func respondAllowWritesAndResolves() async throws {
         let directory = try ProcessTestSupport.makeTemporaryDirectory()

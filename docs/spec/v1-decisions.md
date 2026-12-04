@@ -73,3 +73,10 @@ Amendment 2026-12-04 (S3 security review): known residual risk of `disable-libra
   - a free Apple personal team, which restores library validation with a Team ID and removes the entitlement
   - linking Core statically into the app (the Debug debug dylib would still need the entitlement)
 - **Open (user decision pending):** which mitigation to adopt, and when.
+
+## D12: Clearing the "needs you" marker (2026-12-04, refines D3)
+Opening the chat (`acknowledge`) clears the markers that the user has seen:
+- turn end, error and crash are cleared.
+- An open approval request and an open question are **not** cleared. They stay until they are answered.
+- A cancel that the user triggers counts as a turn end, not as an error.
+Reason: the marker is meant to show what still waits for the user. Failures that the user has already looked at do not need to stay visible.

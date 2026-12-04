@@ -282,6 +282,28 @@ struct ClaudeSessionTests {
         #expect(Fake.stderrTexts(snapshot).first == expectedLine)
     }
 
+    @Test("an interrupt whose write fails does not make the next error result interrupted")
+    func failedInterruptWriteLeavesFailedOutcome() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let errorResult = #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s"}"#
+        let result = try Fake.writeLines([errorResult], named: "result.ndjson", in: directory)
+        // Closes its end of stdin and says so, so the interrupt write gets EPIPE. The error result comes later.
+        let script = "exec 0<&-; echo ready; sleep 0.5; cat \"$1\""
+        let session = ClaudeSession(process: try Fake.launch(script, files: [result]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "unknown" } }
+        await #expect(throws: ClaudeSessionError.self) {
+            try await session.interrupt()
+        }
+        try await events.waitUntil { $0.contains { $0.kind == "turnEnded" } }
+        await session.waitUntilFinished()
+        await events.finished()
+        let end = try #require(ClaudeEventMapperTests.turnEnds(events.snapshot).first)
+        #expect(end.outcome == .failed)
+    }
+
     @Test("stop publishes stopRequested then processExited(stopRequested: true)")
     func stopPublishesStopRequested() async throws {
         let directory = try ProcessTestSupport.makeTemporaryDirectory()

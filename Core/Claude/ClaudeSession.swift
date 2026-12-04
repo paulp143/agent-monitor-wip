@@ -147,7 +147,15 @@ public final class ClaudeSession: Sendable {
         } catch {
             throw .encodingFailed
         }
-        try await write(line).get()
+        if case .failure(let error) = await write(line) {
+            state.withLock { state in
+                // A stop keeps its flag: it was set before the child was signalled.
+                if !state.stopPublished {
+                    state.mapper.noteInterruptAborted()
+                }
+            }
+            throw error
+        }
     }
 
     /// Stops the process (stdin closed, then SIGINT, SIGTERM, SIGKILL; see `ChildProcess.stop`). Publishes

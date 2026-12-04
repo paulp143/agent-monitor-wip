@@ -29,6 +29,12 @@ public struct ClaudeEventMapper: Sendable {
         interruptRequested = true
     }
 
+    /// Called when the interrupt line could not be written. No `result` follows an interrupt Claude never read,
+    /// so the flag is cleared and a later real error stays `failed`.
+    public mutating func noteInterruptAborted() {
+        interruptRequested = false
+    }
+
     /// Called when the app sends a prompt. An interrupt flag from an idle interrupt no longer applies.
     public mutating func noteUserPrompt() {
         interruptRequested = false

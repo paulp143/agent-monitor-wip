@@ -104,8 +104,22 @@ enum PosixSpawn {
             throw error
         }
 
-        let cArgv = argv.map { strdup($0) } + [nil]
-        let cEnv = envStrings.map { strdup($0) } + [nil]
+        // A failed strdup must not pass a silently truncated argv/envp to posix_spawn: fail the launch instead.
+        let cArgv: [UnsafeMutablePointer<CChar>?]
+        do {
+            cArgv = try duplicateCStrings(argv, using: { strdup($0) }, release: { free($0) })
+        } catch {
+            closeAll(allPipeEnds)
+            throw error
+        }
+        let cEnv: [UnsafeMutablePointer<CChar>?]
+        do {
+            cEnv = try duplicateCStrings(envStrings, using: { strdup($0) }, release: { free($0) })
+        } catch {
+            cArgv.forEach { free($0) }
+            closeAll(allPipeEnds)
+            throw error
+        }
         defer {
             cArgv.forEach { free($0) }
             cEnv.forEach { free($0) }
@@ -128,6 +142,26 @@ enum PosixSpawn {
     /// These calls return the error number directly instead of setting `errno`.
     static func requireZero(_ result: Int32, call: String) throws(ProcessLaunchError) {
         guard result == 0 else { throw .systemCallFailed(call: call, errno: result) }
+    }
+
+    /// Duplicates every string with `dup` and appends the `nil` terminator that `posix_spawn` expects.
+    /// If one duplication fails (`dup` returns `nil`, e.g. `strdup` on ENOMEM), the copies made so far are
+    /// released with `release` and `systemCallFailed(call: "strdup", errno: ENOMEM)` is thrown.
+    /// Production passes `strdup` and `free`; tests pass counting closures.
+    static func duplicateCStrings(
+        _ strings: [String],
+        using dup: (String) -> UnsafeMutablePointer<CChar>?,
+        release: (UnsafeMutablePointer<CChar>) -> Void
+    ) throws(ProcessLaunchError) -> [UnsafeMutablePointer<CChar>?] {
+        var copies: [UnsafeMutablePointer<CChar>] = []
+        for string in strings {
+            guard let copy = dup(string) else {
+                copies.forEach(release)
+                throw .systemCallFailed(call: "strdup", errno: ENOMEM)
+            }
+            copies.append(copy)
+        }
+        return copies.map { Optional($0) } + [nil]
     }
 
     /// False for paths containing NUL: C bridging would truncate them and check a different file.

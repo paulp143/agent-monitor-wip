@@ -48,11 +48,23 @@ public final class ClaudeSession: Sendable {
     private let jobStream: AsyncStream<Job>
     private let jobs: AsyncStream<Job>.Continuation
     private let state = Mutex(State())
+    /// Test seam: awaited by the sender after each write, before the job's result is reported.
+    private let afterWrite: @Sendable () async -> Void
 
     /// Stores the state only: starts no task and emits nothing.
-    public init(process: ChildProcess, resumedSessionId: String?) {
+    public convenience init(process: ChildProcess, resumedSessionId: String?) {
+        self.init(process: process, resumedSessionId: resumedSessionId, afterWrite: {})
+    }
+
+    /// Internal seam for tests: `afterWrite` runs in the sender between the process write and the job completion.
+    convenience init(process: ChildProcess, resumedSessionId: String?, afterWrite: @escaping @Sendable () async -> Void) {
+        self.init(designatedProcess: process, resumedSessionId: resumedSessionId, afterWrite: afterWrite)
+    }
+
+    private init(designatedProcess process: ChildProcess, resumedSessionId: String?, afterWrite: @escaping @Sendable () async -> Void) {
         self.process = process
         self.resumedSessionId = resumedSessionId
+        self.afterWrite = afterWrite
         let (stream, continuation) = AsyncStream<Job>.makeStream(bufferingPolicy: .unbounded)
         self.jobStream = stream
         self.jobs = continuation
@@ -261,6 +273,7 @@ public final class ClaudeSession: Sendable {
             } catch {
                 result = .failure(Self.claudeError(error))
             }
+            await afterWrite()
             job.completion(result)
         }
     }

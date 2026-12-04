@@ -220,30 +220,36 @@ struct ClaudeSessionTests {
         }
     }
 
-    @Test("a response that the child reads before it exits is resolved before processExited")
+    @Test("a response that the child exits after reading is resolved before processExited")
     func resolutionOfAResponseIsPublishedBeforeExit() async throws {
-        // Repeated: the window between the response's completion and the exit is narrow, so one run rarely hits it.
-        for _ in 0..<50 {
-            let directory = try ProcessTestSupport.makeTemporaryDirectory()
-            defer { ProcessTestSupport.removeDirectory(directory) }
-            let records = try ClaudeFixture.load("permission_allow")
-            let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
-            let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
-            let requestId = try #require(records[end].line["request_id"]?.stringValue)
-            // Prints the request, reads the response line from stdin, then exits at once.
-            let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; read -r line; exit 0", files: [out]), resumedSessionId: nil)
-            let events = EventCollector(session.subscribe())
-            session.start()
-            try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
-            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
-            await events.finished()
-            let snapshot = events.snapshot
-            let resolution = RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: .user)
-            let resolved = try #require(snapshot.firstIndex(of: .requestResolved(resolution)))
-            let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
-            #expect(resolved < exited)
-            #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
-        }
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        // Prints the request, reads the response line from stdin, then exits at once.
+        let process = try Fake.launch("cat \"$1\"; read -r line; exit 0", files: [out])
+        // The write is done, but the result is not reported until the child has exited. This is the window in which
+        // the exit could overtake the resolution; the wait makes it happen on every run.
+        let session = ClaudeSession(process: process, resumedSessionId: nil, afterWrite: {
+            do {
+                _ = try await process.waitForExit()
+            } catch {
+                Issue.record("waiting for the child exit failed: \(error)")
+            }
+        })
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        await events.finished()
+        let snapshot = events.snapshot
+        let resolution = RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: .user)
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(resolution)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
     }
 
     /// Starts a session on the ask_user recording: stdout up to the AskUserQuestion control_request.

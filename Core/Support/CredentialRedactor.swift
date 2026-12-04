@@ -70,12 +70,18 @@ public struct CredentialRedactor: Sendable, Hashable {
         }
     }
 
-    /// The user and the password of the userinfo of `value`, if it has one.
+    /// The user and the password of the userinfo of `value`, if it has one. Without a scheme (`user:pass@host`,
+    /// as some tools write a proxy) the userinfo is everything before the last `@`.
     private static func userinfoParts(of value: String) -> [String] {
-        guard let scheme = value.range(of: "://") else { return [] }
-        let authority = value[scheme.upperBound...].prefix { $0 != "/" }
-        guard let at = authority.lastIndex(of: "@") else { return [] }
-        let userinfo = authority[..<at]
+        let userinfo: Substring
+        if let scheme = value.range(of: "://") {
+            let authority = value[scheme.upperBound...].prefix { $0 != "/" }
+            guard let at = authority.lastIndex(of: "@") else { return [] }
+            userinfo = authority[..<at]
+        } else {
+            guard let at = value.lastIndex(of: "@") else { return [] }
+            userinfo = value[..<at]
+        }
         guard let colon = userinfo.firstIndex(of: ":") else { return [String(userinfo)] }
         return [String(userinfo[..<colon]), String(userinfo[userinfo.index(after: colon)...])]
     }

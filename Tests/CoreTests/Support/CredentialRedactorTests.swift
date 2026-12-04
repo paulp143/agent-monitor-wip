@@ -18,6 +18,12 @@ struct CredentialRedactorTests {
         #expect(redactor.redact("password p@ss-word and p%40ss-word appear") == "password <redacted> and <redacted> appear")
     }
 
+    @Test("proxy credentials given without a scheme are redacted")
+    func proxySecretsWithoutScheme() {
+        let redactor = CredentialRedactor(environment: ["HTTP_PROXY": "alice:pass-word@proxy.example:3128"])
+        #expect(redactor.redact("password pass-word and alice appear") == "password <redacted> and <redacted> appear")
+    }
+
     @Test("clean text is unchanged")
     func cleanText() {
         let redactor = CredentialRedactor(environment: ["HTTPS_PROXY": "http://bob:p%40ss-word@proxy.example:3128"])

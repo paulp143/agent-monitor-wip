@@ -1,0 +1,236 @@
+import AgentMonitorCore
+import AppKit
+import Foundation
+import Observation
+
+/// An error with a message for the user, in German.
+struct UserFacingError: Error {
+    let message: String
+}
+
+/// The state the UI shows, and the commands it sends to `SessionStore`. Folds the store's updates into view state.
+///
+/// Start order (S5): subscribe to `store.updates()` first, then `restore()`, so that no update is lost.
+/// Transcripts load on selection. A record that arrives for a loaded transcript is applied only if its sequence is
+/// newer than the loaded one.
+@MainActor
+@Observable
+final class AppModel {
+    private(set) var snapshots: [SessionID: SessionSnapshot] = [:]
+    private(set) var groups: [ProjectGroup] = []
+    private(set) var transcripts: [SessionID: Transcript] = [:]
+    /// The chat that is shown. Selecting a session acknowledges its turn end, error or crash (D12).
+    var selection: SessionID? {
+        didSet {
+            guard selection != oldValue, let id = selection else { return }
+            loadTranscript(id)
+            if let snapshot = snapshots[id] {
+                acknowledgeIfSeen(snapshot)
+            }
+        }
+    }
+    /// Set when the data folder cannot be used (for example a second app instance, Q9).
+    private(set) var storageError: String?
+    /// A short message shown until the user dismisses it.
+    var transientMessage: String?
+
+    @ObservationIgnored private let store: SessionStore?
+    @ObservationIgnored private var loadedSequence: [SessionID: Int] = [:]
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private let notifier = Notifier()
+    @ObservationIgnored private var trigger = NotificationTrigger()
+
+    init(environment: AppEnvironment) {
+        let base = ProcessInfo.processInfo.environment
+        do {
+            let directory = try SessionDirectory.open(root: environment.dataRoot)
+            let launcher = ClaudeLauncher(
+                locator: .standard(),
+                baseEnvironment: base,
+                account: UserAccount.current(),
+                configuredPath: environment.claudePath
+            )
+            self.store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base))
+        } catch {
+            self.store = nil
+            self.storageError = Self.storageMessage(for: error)
+        }
+    }
+
+    /// Subscribes to the updates, then restores the sessions of earlier runs. No process starts.
+    func start() async {
+        guard !started, let store else { return }
+        started = true
+        let updates = store.updates()
+        Task {
+            for await update in updates {
+                apply(update)
+            }
+        }
+        // Clears the markers of the visible chat when the app becomes active again.
+        Task {
+            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
+                acknowledgeVisible()
+            }
+        }
+        do {
+            for snapshot in try await store.restore() {
+                snapshots[snapshot.id] = snapshot
+            }
+            rebuildGroups()
+        } catch {
+            transientMessage = Self.message(for: error)
+        }
+    }
+
+    /// Stops every running session and returns once they are stopped, or after 10 seconds (D5).
+    func quit() async {
+        await store?.stopAll(timeout: .seconds(10))
+    }
+
+    // MARK: - Commands
+
+    /// Creates a session in `folder`. Refuses protected folders (Q6). On success the new chat is selected.
+    func createSession(in folder: URL, name: String?) async throws {
+        let project = Project(directory: folder)
+        guard !ProtectedLocations.isProtected(project.path, home: NSHomeDirectory()) else {
+            throw UserFacingError(message: "Dieser Ordner ist geschützt. Bitte einen Ordner außerhalb von Schreibtisch, Dokumente und Downloads wählen.")
+        }
+        guard let store else {
+            throw UserFacingError(message: storageError ?? "Der Datenordner ist nicht verfügbar.")
+        }
+        await notifier.requestAuthorizationIfNeeded()
+        do {
+            selection = try await store.create(project: project, name: name)
+        } catch {
+            throw UserFacingError(message: Self.message(for: error))
+        }
+    }
+
+    func send(_ prompt: String, to id: SessionID) {
+        perform { store in try await store.send(prompt, to: id) }
+    }
+
+    func respond(_ decision: UserDecision, requestId: String, in id: SessionID) {
+        perform { store in try await store.respond(to: requestId, in: id, with: decision) }
+    }
+
+    func interrupt(_ id: SessionID) {
+        perform { store in try await store.interrupt(id) }
+    }
+
+    func stop(_ id: SessionID) {
+        perform { store in await store.stop(id) }
+    }
+
+    func resume(_ id: SessionID) {
+        perform { store in try await store.resume(id) }
+    }
+
+    func rename(_ id: SessionID, to name: String) {
+        perform { store in try await store.rename(id, to: name) }
+    }
+
+    // MARK: - Updates
+
+    private func apply(_ update: SessionUpdate) {
+        switch update {
+        case .snapshot(let snapshot):
+            let previous = snapshots[snapshot.id]?.status
+            snapshots[snapshot.id] = snapshot
+            rebuildGroups()
+            let visible = isVisible(snapshot.id)
+            if let reason = trigger.evaluate(snapshot.id, from: previous, to: snapshot.status, isVisible: visible) {
+                notifier.post(sessionName: snapshot.metadata.name, reason: reason, id: snapshot.id)
+            }
+            if visible {
+                acknowledgeIfSeen(snapshot)
+            }
+            notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
+        case .record(let id, let sequence, let record):
+            guard var transcript = transcripts[id], sequence > (loadedSequence[id] ?? 0) else { return }
+            transcript.append(record)
+            transcripts[id] = transcript
+            loadedSequence[id] = sequence
+        }
+    }
+
+    private func loadTranscript(_ id: SessionID) {
+        guard transcripts[id] == nil, let store else { return }
+        Task {
+            do {
+                let loaded = try await store.transcript(id)
+                var transcript = Transcript()
+                for record in loaded.contents.records {
+                    transcript.append(record)
+                }
+                transcripts[id] = transcript
+                loadedSequence[id] = loaded.sequence
+            } catch {
+                transientMessage = Self.message(for: error)
+            }
+        }
+    }
+
+    /// Clears turn end, error and crash for a chat the user is looking at. Never answers a request (D12).
+    private func acknowledgeIfSeen(_ snapshot: SessionSnapshot) {
+        switch snapshot.status {
+        case .needsYou(.turnEnded), .needsYou(.error), .needsYou(.crashed):
+            perform { store in await store.acknowledge(snapshot.id) }
+        default:
+            break
+        }
+    }
+
+    private func acknowledgeVisible() {
+        guard let id = selection, let snapshot = snapshots[id] else { return }
+        acknowledgeIfSeen(snapshot)
+    }
+
+    /// True when the app is frontmost and this chat is selected.
+    func isVisible(_ id: SessionID) -> Bool {
+        NSApp.isActive && selection == id
+    }
+
+    private func rebuildGroups() {
+        groups = ProjectGroup.group(Array(snapshots.values))
+    }
+
+    /// Runs a store command. A failure becomes the transient message.
+    private func perform(_ operation: @escaping @Sendable (SessionStore) async throws -> Void) {
+        guard let store else { return }
+        Task {
+            do {
+                try await operation(store)
+            } catch {
+                transientMessage = Self.message(for: error)
+            }
+        }
+    }
+
+    // MARK: - Messages
+
+    static func message(for error: any Error) -> String {
+        guard let storeError = error as? SessionStoreError else {
+            if let userError = error as? UserFacingError {
+                return userError.message
+            }
+            return "Unbekannter Fehler: \(error)"
+        }
+        switch storeError {
+        case .unknownSession: return "Die Session wurde nicht gefunden."
+        case .notResumable: return "Diese Session kann nicht fortgesetzt werden."
+        case .busy: return "Die Session arbeitet gerade oder wartet auf eine Antwort."
+        case .notRunning: return "Die Session läuft nicht."
+        case .agent: return "Claude hat den Befehl nicht angenommen. Die Anfrage ist eventuell nicht mehr offen."
+        case .storage(let storage): return "Speicherfehler: \(storage)"
+        }
+    }
+
+    private static func storageMessage(for error: any Error) -> String {
+        if let storage = error as? StorageError, storage == .alreadyInUse {
+            return "Eine andere Instanz von agent-monitor-whip nutzt diesen Datenordner bereits."
+        }
+        return "Der Datenordner konnte nicht geöffnet werden: \(error)"
+    }
+}

@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// Entry point of the app: one window with the session overview.
+/// Entry point of the app: one window with the project list, the chat and the composer.
 @main
 struct AgentMonitorWhipApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model: AppModel
+
     init() {
         // D11 smoke check (`--spawn-smoke`): exits before any UI appears; no effect otherwise.
         SpawnSmoke.runIfRequested()
+        _model = State(initialValue: AppModel(environment: AppEnvironment.current()))
     }
 
     var body: some Scene {
         WindowGroup("agent-monitor-whip") {
-            ContentView()
+            ContentView(model: model)
+                .task { await model.start() }
+                .onAppear { appDelegate.model = model }
         }
     }
 }

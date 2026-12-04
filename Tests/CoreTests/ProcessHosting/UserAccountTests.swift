@@ -19,10 +19,24 @@ struct UserAccountTests {
         #expect(environment["LANG"] == "en_US.UTF-8")
     }
 
-    @Test("without a login shell in the account, SHELL is not overridden")
+    @Test("without a login shell in the account, SHELL is the fallback shell")
     func accountOverridesWithoutShell() {
         let overrides = ProcessEnvironment.accountOverrides(UserAccount(homeDirectory: "/Users/account", loginShell: nil))
-        #expect(overrides == ["HOME": "/Users/account"])
+        #expect(overrides == ["HOME": "/Users/account", "SHELL": LoginShellLookup.fallbackShell])
+    }
+
+    @Test("without a login shell in the account, an unvalidated SHELL from the base environment is replaced by the fallback")
+    func missingAccountShellReplacesBaseShell() {
+        let base = ["HOME": "/redirected/home", "SHELL": "/opt/fake-shell/unlisted", "LANG": "en_US.UTF-8"]
+        let account = UserAccount(homeDirectory: "/Users/account", loginShell: nil)
+        let environment = ProcessEnvironment.make(
+            base: base,
+            searchPath: ["/usr/bin"],
+            overrides: ProcessEnvironment.accountOverrides(account)
+        )
+        #expect(environment["HOME"] == "/Users/account")
+        #expect(environment["SHELL"] == LoginShellLookup.fallbackShell)
+        #expect(environment["LANG"] == "en_US.UTF-8")
     }
 
     @Test("SHELL is the validated shell: an unlisted account shell gives the fallback, a listed one is kept")

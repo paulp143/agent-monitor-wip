@@ -1,5 +1,11 @@
 import Foundation
 
+/// Where an error item comes from: the CLI (`agentError`) or the host (`hostNotice`, `launchFailed`). Only the host
+/// origin is shown with the host's own text, so a CLI error cannot pass as a host notice by using a host code.
+public enum NoticeOrigin: Sendable, Hashable {
+    case agent, host
+}
+
 /// One entry of the chat. Built by folding the session log in order (see `Transcript`).
 public enum TranscriptItem: Sendable, Hashable, Identifiable {
     case user(id: Int, text: String, isSynthetic: Bool)
@@ -13,7 +19,8 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
     case question(id: Int, question: UserQuestion, resolution: RequestResolution?, superseded: Bool)
     case turnEnd(id: Int, end: TurnEnd)
     /// An error. `code` is the `AgentError.code` of the CLI, or a `HostNoticeCode` raw value for a host failure.
-    case error(id: Int, message: String, code: String?)
+    /// `origin` tells the two apart; the code alone does not.
+    case error(id: Int, message: String, code: String?, origin: NoticeOrigin)
     case lifecycle(id: Int, code: LifecycleNoticeCode)
     /// Consecutive stderr and unknown events.
     case diagnostics(id: Int, lines: [String])
@@ -21,7 +28,7 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
     public var id: Int {
         switch self {
         case .user(let id, _, _), .assistant(let id, _), .thinking(let id, _), .tool(let id, _, _),
-             .permission(let id, _, _, _), .question(let id, _, _, _), .turnEnd(let id, _), .error(let id, _, _),
+             .permission(let id, _, _, _), .question(let id, _, _, _), .turnEnd(let id, _), .error(let id, _, _, _),
              .lifecycle(let id, _), .diagnostics(let id, _):
             id
         }
@@ -71,7 +78,9 @@ public struct Transcript: Sendable, Hashable {
             supersedeUnresolvedRequests()
             add { .turnEnd(id: $0, end: end) }
         case .agentError(let error):
-            add { .error(id: $0, message: error.message, code: error.code) }
+            add { .error(id: $0, message: error.message, code: error.code, origin: .agent) }
+        case .hostNotice(let notice):
+            add { .error(id: $0, message: notice.message, code: notice.code, origin: .host) }
         case .stderr(let line):
             appendDiagnostics(line.text)
         case .processStarted:
@@ -82,7 +91,7 @@ public struct Transcript: Sendable, Hashable {
             supersedeUnresolvedRequests()
             add { .lifecycle(id: $0, code: .processExited) }
         case .launchFailed(let failure):
-            add { .error(id: $0, message: failure.message, code: HostNoticeCode.launchFailed.rawValue) }
+            add { .error(id: $0, message: failure.message, code: HostNoticeCode.launchFailed.rawValue, origin: .host) }
         case .unknown(let unknown):
             appendDiagnostics("unknown event: \(unknown.type ?? "none")")
         }

@@ -1,12 +1,13 @@
 import AgentMonitorCore
 
 /// German UI text of the host notices. The switch over `HostNoticeCode` has no `default`: a new code does not build
-/// until it has a text. Only messages of the CLI (no `host.` code) are shown as they arrive.
+/// until it has a text. Only host-origin errors get that text; a CLI error is shown with its own message, even if its
+/// code equals a host code.
 enum HostNoticeText {
-    static func errorText(message: String, code: String?) -> String {
-        guard let code else { return message }
+    static func errorText(message: String, code: String?, origin: NoticeOrigin) -> String {
+        guard origin == .host, let code else { return message }
         guard let notice = HostNoticeCode(rawValue: code) else {
-            return code.hasPrefix("host.") ? "Ein interner Fehler ist aufgetreten." : message
+            return "Ein interner Fehler ist aufgetreten."
         }
         switch notice {
         case .launchFailed: return "Claude konnte nicht gestartet werden."

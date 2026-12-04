@@ -330,7 +330,7 @@ public actor SessionStore {
     }
 
     /// One event, in one actor step: log, sequence, reduce, persist metadata if it changed, publish.
-    /// A failed log append or metadata write publishes an `agentError` after the record. That error is not logged
+    /// A failed log append or metadata write publishes a `hostNotice` after the record. That error is not logged
     /// and does not change the state, so the session keeps running.
     private func record(_ event: AgentEvent, in entry: Entry) {
         let id = entry.metadata.id
@@ -359,10 +359,10 @@ public actor SessionStore {
         }
     }
 
-    /// Publishes an `agentError` record that is not logged and does not change the state.
+    /// Publishes a `hostNotice` record that is not logged and does not change the state.
     private func publishWarning(_ error: AgentError, _ entry: Entry) {
         entry.sequence += 1
-        let warning = AgentEventRecord(timestamp: clock(), event: .agentError(error))
+        let warning = AgentEventRecord(timestamp: clock(), event: .hostNotice(error))
         broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, warning))
     }
 

@@ -105,15 +105,28 @@ struct TranscriptTests {
     @Test("an error item keeps its code: host notices keep their host code, agent errors theirs")
     func errorKeepsCode() {
         let transcript = fold([
-            .agentError(AgentError(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue)),
+            .hostNotice(AgentError(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue)),
             .agentError(AgentError(message: "Model not found.", code: "model_not_found")),
             .launchFailed(LaunchFailure(message: "Claude could not be started: missing")),
         ])
 
         #expect(transcript.items == [
-            .error(id: 1, message: "Writing the session log failed.", code: "host.logWriteFailed"),
-            .error(id: 2, message: "Model not found.", code: "model_not_found"),
-            .error(id: 3, message: "Claude could not be started: missing", code: HostNoticeCode.launchFailed.rawValue),
+            .error(id: 1, message: "Writing the session log failed.", code: "host.logWriteFailed", origin: .host),
+            .error(id: 2, message: "Model not found.", code: "model_not_found", origin: .agent),
+            .error(id: 3, message: "Claude could not be started: missing", code: HostNoticeCode.launchFailed.rawValue, origin: .host),
+        ])
+    }
+
+    @Test("a CLI agentError with a host code keeps its CLI text and agent origin; only host notices have host origin")
+    func cliHostCodeIsNotAHostNotice() {
+        let transcript = fold([
+            .agentError(AgentError(message: "CLI text", code: HostNoticeCode.launchFailed.rawValue)),
+            .hostNotice(AgentError(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue)),
+        ])
+
+        #expect(transcript.items == [
+            .error(id: 1, message: "CLI text", code: "host.launchFailed", origin: .agent),
+            .error(id: 2, message: "Writing the session log failed.", code: "host.logWriteFailed", origin: .host),
         ])
     }
 

@@ -39,8 +39,8 @@ struct TranscriptItemView: View {
             Text(Self.turnLabel(end.outcome))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        case .error(_, let message, let code):
-            Label(HostNoticeText.errorText(message: message, code: code), systemImage: "exclamationmark.triangle")
+        case .error(_, let message, let code, let origin):
+            Label(HostNoticeText.errorText(message: message, code: code, origin: origin), systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.red)
                 .textSelection(.enabled)
         case .lifecycle(_, let code):

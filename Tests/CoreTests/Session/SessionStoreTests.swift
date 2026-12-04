@@ -170,10 +170,10 @@ struct SessionStoreTests {
         }
 
         let published = records(updates.snapshot, of: id)
-        let warnings = published.filter { $0.record.event.kind == "agentError" }
+        let warnings = published.filter { $0.record.event.kind == "hostNotice" }
         #expect(!warnings.isEmpty)
         #expect(warnings.allSatisfy { warning in
-            if case .agentError(let error) = warning.record.event { error.code == "host.logWriteFailed" } else { false }
+            if case .hostNotice(let error) = warning.record.event { error.code == "host.logWriteFailed" } else { false }
         })
         #expect(published.map { $0.sequence } == Array(1...published.count))
         #expect(fake.stopCalls == 0)

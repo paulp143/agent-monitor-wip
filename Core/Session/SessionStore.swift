@@ -1,11 +1,10 @@
 import Foundation
+import Synchronization
 
 /// Error of a `SessionStore` call.
 public enum SessionStoreError: Error, Sendable, Hashable {
     case unknownSession(SessionID), notResumable(SessionID), busy(SessionID), notRunning(SessionID)
     case agent(String), storage(StorageError)
-    /// Stub marker (O1): thrown by methods that are declared in S5 step T9 and implemented in T11.
-    /// Removed once T11 is done.
     case unimplemented
 }
 
@@ -16,7 +15,8 @@ public actor SessionStore {
     private final class Entry {
         var metadata: SessionMetadata
         var state: SessionState
-        let log: SessionLogWriter?
+        /// Opened on first use for a restored session; nil until then.
+        var log: SessionLogWriter?
         /// The live process, nil when no process runs (stopped, crashed, launch failed).
         var handle: (any AgentSessionHandle)?
         var usedFallbackShell = false
@@ -57,9 +57,31 @@ public actor SessionStore {
 
     // MARK: - Commands
 
-    /// Loads the metadata of every session. No process starts. Not implemented before T11.
+    /// Loads the metadata of every session (D5). A running or stopped session comes back `stopped`; `needsYou(crashed)`
+    /// and `needsYou(error)` are kept. A metadata file whose `id` differs from its file name is skipped. No process
+    /// starts. Throws `.storage` if a metadata file cannot be read; the sessions are then not loaded.
     public func restore() throws(SessionStoreError) -> [SessionSnapshot] {
-        throw .unimplemented
+        let ids: [SessionID]
+        do {
+            ids = try directory.sessionIDs()
+        } catch {
+            throw .storage(error)
+        }
+        var restored: [SessionSnapshot] = []
+        for id in ids {
+            let metadata: SessionMetadata
+            do {
+                metadata = try MetadataFile.read(id, in: directory)
+            } catch {
+                throw .storage(error)
+            }
+            guard metadata.id == id else { continue }
+            let state = SessionState.restored(status: metadata.status, cliSessionId: metadata.cliSessionId)
+            let entry = Entry(metadata: metadata, state: state, log: nil)
+            entries[id] = entry
+            restored.append(snapshot(entry))
+        }
+        return restored
     }
 
     /// Writes the metadata (status starting, `pendingCliSessionId` a fresh UUID), opens the log, and launches with
@@ -118,8 +140,12 @@ public actor SessionStore {
         try await forward { try await handle.interrupt() }
     }
 
-    /// Stops the process of a session. Not implemented before T11.
-    public func stop(_ id: SessionID) async {}
+    /// Stops the process of a session (D5). Returns once the stop was requested; `processExited` follows on the
+    /// event stream.
+    public func stop(_ id: SessionID) async {
+        guard let handle = entries[id]?.handle else { return }
+        await handle.stopSession()
+    }
 
     /// Starts a stopped or crashed session again through its CLI id. Refused with `busy` while a process runs.
     public func resume(_ id: SessionID) async throws(SessionStoreError) {
@@ -138,8 +164,34 @@ public actor SessionStore {
         broadcast.yield(.snapshot(snapshot(entry)))
     }
 
-    /// Stops every running session in parallel. Not implemented before T11.
-    public func stopAll(timeout: Duration) async {}
+    /// Stops every running session in parallel (D5). Returns only after each pipeline has logged `processExited` and
+    /// persisted the final metadata, or after `timeout`. Sessions that are not finished by then keep their last
+    /// persisted status.
+    public func stopAll(timeout: Duration) async {
+        let running: [(any AgentSessionHandle, Task<Void, Never>?)] = entries.values.compactMap { entry in
+            entry.handle.map { ($0, entry.pipeline) }
+        }
+        guard !running.isEmpty else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = ResumeOnce(continuation)
+            Task {
+                await withTaskGroup(of: Void.self) { group in
+                    for (handle, pipeline) in running {
+                        group.addTask {
+                            await handle.stopSession()
+                            await pipeline?.value
+                        }
+                    }
+                }
+                once.resume()
+            }
+            Task {
+                // Only a cancelled sleep ends early, and this task is never cancelled.
+                try? await Task.sleep(for: timeout)
+                once.resume()
+            }
+        }
+    }
 
     /// Stores a new name in the metadata.
     public func rename(_ id: SessionID, to name: String) throws(SessionStoreError) {
@@ -186,6 +238,13 @@ public actor SessionStore {
         let cliId = entry.metadata.cliSessionId
         let pendingId = entry.metadata.pendingCliSessionId
         guard cliId != nil || pendingId != nil else { throw .notResumable(id) }
+        if entry.log == nil {
+            do {
+                entry.log = try SessionLogWriter(url: directory.logURL(for: id))
+            } catch {
+                throw .storage(error)
+            }
+        }
         let request = LaunchRequest(
             project: entry.metadata.project,
             newCliSessionId: cliId == nil ? pendingId : nil,
@@ -332,5 +391,21 @@ public actor SessionStore {
             return "The request is no longer pending."
         }
         return "Claude did not accept the command."
+    }
+}
+
+/// Resumes a continuation once, whichever of two tasks gets there first.
+private final class ResumeOnce: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Void, Never>?>
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = Mutex(continuation)
+    }
+
+    func resume() {
+        continuation.withLock { pending in
+            pending?.resume()
+            pending = nil
+        }
     }
 }

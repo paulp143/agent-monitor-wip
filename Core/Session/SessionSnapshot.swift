@@ -49,3 +49,34 @@ public struct LoadedTranscript: Sendable, Hashable {
         self.sequence = sequence
     }
 }
+
+/// The sessions of one project. The project is identified by its canonical path (D10).
+public struct ProjectGroup: Sendable, Hashable, Identifiable {
+    public let project: Project
+    /// Newest first.
+    public let sessions: [SessionSnapshot]
+
+    public init(project: Project, sessions: [SessionSnapshot]) {
+        self.project = project
+        self.sessions = sessions
+    }
+
+    public var id: String { project.id }
+
+    /// Groups by canonical project path, so `/tmp/x` and `/private/tmp/x` are one group. Groups are sorted by
+    /// folder name, then path. Sessions are sorted newest first.
+    public static func group(_ sessions: [SessionSnapshot]) -> [ProjectGroup] {
+        let byProject = Dictionary(grouping: sessions) { $0.metadata.project }
+        return byProject
+            .map { project, members in
+                ProjectGroup(
+                    project: project,
+                    sessions: members.sorted { $0.metadata.createdAt > $1.metadata.createdAt }
+                )
+            }
+            .sorted { lhs, rhs in
+                (lhs.project.displayName, lhs.project.path) < (rhs.project.displayName, rhs.project.path)
+            }
+    }
+}
+

@@ -338,6 +338,105 @@ struct SessionStoreTests {
         #expect(try MetadataFile.read(id, in: fixture.directory).status == .idle)
     }
 
+    /// Writes a metadata file for a session that an earlier app run left behind.
+    private func writeLeftover(_ fixture: Fixture, status: SessionStatus, cliSessionId: String? = nil,
+                               pendingCliSessionId: String? = nil) throws -> SessionID {
+        let metadata = SessionMetadata(
+            project: fixture.project, agentKind: .claude, cliSessionId: cliSessionId,
+            pendingCliSessionId: pendingCliSessionId, status: status,
+            createdAt: Date(timeIntervalSince1970: 1_796_379_330)
+        )
+        try MetadataFile.write(metadata, in: fixture.directory)
+        return metadata.id
+    }
+
+    @Test("restore maps running to stopped and keeps crashed")
+    func restoreMapsStatuses() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let running = try writeLeftover(fixture, status: .running, cliSessionId: "cli-r")
+        let crashed = try writeLeftover(fixture, status: .needsYou(.crashed), cliSessionId: "cli-c")
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(Dictionary(uniqueKeysWithValues: snapshots.map { ($0.id, $0.status) }) == [
+            running: .stopped,
+            crashed: .needsYou(.crashed),
+        ])
+        #expect(fixture.launcher.requests.isEmpty)
+    }
+
+    @Test("restore skips a metadata file whose id differs from its name")
+    func restoreSkipsMismatchedId() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let original = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let other = SessionID()
+        try FileManager.default.copyItem(
+            at: fixture.directory.metadataURL(for: original), to: fixture.directory.metadataURL(for: other)
+        )
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [original])
+    }
+
+    @Test("resume without any cli id throws notResumable")
+    func resumeWithoutIdIsNotResumable() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try writeLeftover(fixture, status: .stopped)
+        _ = try await fixture.store.restore()
+
+        await #expect(throws: SessionStoreError.notResumable(id)) {
+            try await fixture.store.resume(id)
+        }
+    }
+
+    @Test("stopAll ends all sessions stopped")
+    func stopAllStopsEverything() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let first = try await fixture.store.create(project: fixture.project, name: "one")
+        let second = try await fixture.store.create(project: fixture.project, name: "two")
+        for handle in fixture.launcher.handles {
+            handle.configure(exitOnStop: true)
+        }
+
+        await fixture.store.stopAll(timeout: .seconds(10))
+
+        #expect(try MetadataFile.read(first, in: fixture.directory).status == .stopped)
+        #expect(try MetadataFile.read(second, in: fixture.directory).status == .stopped)
+    }
+
+    @Test("stopAll returns only after processExited and metadata are persisted")
+    func stopAllWaitsForPersistence() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(exitOnStop: true)
+
+        await fixture.store.stopAll(timeout: .seconds(10))
+
+        #expect(fake.stopCalls == 1)
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { $0.event.kind == "processExited" })
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .stopped)
+    }
+
+    @Test("stopAll returns after the timeout")
+    func stopAllTimesOut() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        _ = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        await fixture.store.stopAll(timeout: .milliseconds(200))
+
+        #expect(fake.stopCalls == 1)
+    }
+
     @Test("rename persists the name")
     func renamePersists() async throws {
         let fixture = try makeFixture()

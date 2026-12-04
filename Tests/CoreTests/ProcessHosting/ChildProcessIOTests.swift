@@ -170,6 +170,9 @@ struct ChildProcessIOTests {
         ("/etc/hosts", "/", .executableNotFound("/etc/hosts")),
         ("/bin", "/", .executableNotFound("/bin")),
         ("/bin/echo", "/nonexistent-dir-amw", .workingDirectoryNotFound("/nonexistent-dir-amw")),
+        // Swift truncates strings at NUL when bridging to C, so these must be rejected before any syscall.
+        ("/bin/echo\0x", "/", .executableNotFound("/bin/echo\0x")),
+        ("/bin/echo", "/\0x", .workingDirectoryNotFound("/\0x")),
     ])
     func launchFailures(path: String, directory: String, expected: ProcessLaunchError) {
         #expect(throws: expected) {
@@ -178,11 +181,68 @@ struct ChildProcessIOTests {
         }
     }
 
-    @Test("Rejects a NUL byte in an argument")
+    @Test("Rejects a NUL byte in an argument and reports only its index, never its content")
     func rejectsNulInArgument() {
-        #expect(throws: ProcessLaunchError.invalidArgument("a\0b")) {
+        let error = #expect(throws: ProcessLaunchError.invalidArgument(index: 1)) {
             try ChildProcess.launch(ProcessLaunchConfiguration(
-                executablePath: "/bin/echo", arguments: ["a\0b"], workingDirectory: "/", environment: Support.environment))
+                executablePath: "/bin/echo", arguments: ["ok", "secret-token\0b"], workingDirectory: "/", environment: Support.environment))
+        }
+        #expect(!String(describing: error).contains("secret-token"))
+    }
+
+    @Test("Rejects an invalid environment entry and reports only the name, never the value")
+    func rejectsInvalidEnvironment() {
+        let error = #expect(throws: ProcessLaunchError.invalidEnvironmentVariable(name: "API_TOKEN")) {
+            try ChildProcess.launch(ProcessLaunchConfiguration(
+                executablePath: "/bin/echo", workingDirectory: "/", environment: ["API_TOKEN": "secret-value\0x"]))
+        }
+        #expect(!String(describing: error).contains("secret-value"))
+    }
+
+    @Test("An environment name with = is reported only up to the =")
+    func environmentNameWithEqualsIsTruncatedInError() {
+        let error = #expect(throws: ProcessLaunchError.invalidEnvironmentVariable(name: "TOKEN")) {
+            try ChildProcess.launch(ProcessLaunchConfiguration(
+                executablePath: "/bin/echo", workingDirectory: "/", environment: ["TOKEN=secret-abc": "v"]))
+        }
+        #expect(!String(describing: error).contains("secret-abc"))
+    }
+
+    @Test("A failing posix_spawn setup call becomes systemCallFailed")
+    func spawnSetupFailureIsReported() {
+        #expect(throws: ProcessLaunchError.systemCallFailed(call: "posix_spawnattr_setpgroup", errno: EINVAL)) {
+            try PosixSpawn.requireZero(EINVAL, call: "posix_spawnattr_setpgroup")
+        }
+        #expect(throws: Never.self) { try PosixSpawn.requireZero(0, call: "posix_spawnattr_setpgroup") }
+    }
+
+    @Test("stop returns while a large send is blocked on a child that never reads; send then fails")
+    func stopWhileSendIsBlocked() async throws {
+        // The child reads exactly one byte (proof that the big write has started), then never reads again,
+        // so the rest of a write bigger than the pipe buffer blocks.
+        let process = try Support.shell(
+            "echo ready; dd bs=1 count=1 of=/dev/null 2>/dev/null; echo got; while :; do sleep 0.05; done")
+        #expect(try await Support.firstLine(process.stdoutLines).text == "ready")
+        let big = Data(repeating: UInt8(ascii: "x"), count: 4 * 1024 * 1024)
+        let sender = Task { () -> Result<Void, ProcessIOError> in
+            do throws(ProcessIOError) {
+                try await process.send(big)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        #expect(try await Support.firstLine(process.stdoutLines).text == "got")
+        let exit = try await Support.withTimeout(.seconds(10)) { await process.stop(Support.fastStop) }
+        #expect(exit.stopRequested)
+        let result = try await Support.withTimeout(.seconds(10)) { await sender.value }
+        if case .failure(let error) = result {
+            #expect(error == .writeFailed(errno: EPIPE))
+        } else {
+            Issue.record("The blocked send succeeded although the child never read its stdin")
+        }
+        await #expect(throws: ProcessIOError.self) {
+            try await process.send(line: "after stop")
         }
     }
 }

@@ -45,8 +45,12 @@ public enum ProcessLaunchError: Error, Sendable, Hashable {
     case executableNotFound(String)
     /// The working directory does not exist or is not a directory.
     case workingDirectoryNotFound(String)
-    /// An argument or environment entry contains a NUL byte, or an environment name is invalid.
-    case invalidArgument(String)
+    /// The argument at this index of `arguments` contains a NUL byte. Only the index is reported,
+    /// never the content: arguments can carry prompts or secrets that must not end up in logs.
+    case invalidArgument(index: Int)
+    /// An environment entry is invalid: empty name, `=` or NUL in the name, or NUL in the value.
+    /// Only the name (up to a first `=`) is reported, never the value.
+    case invalidEnvironmentVariable(name: String)
     /// A system call (`pipe`, `posix_spawn`, ...) failed.
     case systemCallFailed(call: String, errno: Int32)
 }

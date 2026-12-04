@@ -51,6 +51,15 @@ struct ProtectedLocationsTests {
         #expect(ProtectedLocations.isProtected(path(link), home: homePath))
     }
 
+    @Test("a protected folder reached through the data volume is protected")
+    func dataVolumePathProtected() {
+        let home = NSHomeDirectory()
+
+        #expect(ProtectedLocations.isProtected("/System/Volumes/Data" + home + "/Desktop", home: home))
+        #expect(ProtectedLocations.isProtected("/System/Volumes/Data" + home + "/Documents/sub", home: home))
+        #expect(!ProtectedLocations.isProtected("/System/Volumes/Data" + home + "/Desktopfoo", home: home))
+    }
+
     @Test("a folder outside the roots is allowed")
     func outsideRootsAllowed() throws {
         let home = try makeHome(folders: ["Projects/app"])

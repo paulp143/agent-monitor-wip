@@ -90,15 +90,19 @@ struct ExecutableLocatorTests {
         let directory = try Support.makeTemporaryDirectory()
         defer { Support.removeDirectory(directory) }
         let shell = try makeExecutable(directory, "sh", script: "#!/bin/sh\ntrap '' INT\nsleep 30\n")
+        let timeout = Duration.milliseconds(300)
         let lookup = LoginShellLookup(
-            shellPath: shell, timeout: .milliseconds(300), environment: Support.environment, workingDirectory: directory,
+            shellPath: shell, timeout: timeout, environment: Support.environment, workingDirectory: directory,
             allowedShellsFile: try makeShellsFile(directory, [shell]))
         let locator = ExecutableLocator(searchDirectories: [], loginShell: lookup)
         let start = ContinuousClock.now
         await #expect(throws: ExecutableLocatorError.notFound("claude")) {
             try await locator.locate("claude")
         }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        // The shell would run for 30 s if the timeout were ignored. The call does not return at the timeout itself:
+        // the stop chain (INT and TERM graces, output drain) follows it, and on a loaded runner that took several
+        // seconds. So the bound is the configured timeout plus a margin that does not depend on machine speed.
+        #expect(ContinuousClock.now - start < timeout + .seconds(10))
     }
 
     @Test("Only a listed shell with a supported name is run, anything else falls back to /bin/zsh")
@@ -139,5 +143,64 @@ struct ExecutableLocatorTests {
         await #expect(throws: ExecutableLocatorError.invalidName(name)) {
             try await locator.locate(name)
         }
+    }
+}
+
+extension ExecutableLocatorTests {
+    @Test("standard locator searches the account home's .local/bin, not the environment's HOME")
+    func standardLocatorUsesAccountHome() async throws {
+        let home = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(home) }
+        let bin = home + "/.local/bin"
+        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+        let name = "amw-fake-\(UUID().uuidString.prefix(8))"
+        let expected = try makeExecutable(bin, name)
+        let locator = ExecutableLocator.standard(
+            environment: ["HOME": "/redirected/home"],
+            account: UserAccount(homeDirectory: home, loginShell: nil)
+        )
+        #expect(try await locator.locate(name) == ExecutableLocation(path: expected, source: .searchDirectory))
+    }
+}
+
+extension ExecutableLocatorTests {
+    @Test("a location found through the fallback login shell reports usedFallbackShell")
+    func locationReportsFallbackShell() async throws {
+        let directory = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(directory) }
+        let bin = directory + "/bin"
+        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: false)
+        let name = "amw-fake-\(UUID().uuidString.prefix(8))"
+        let expected = try makeExecutable(bin, name)
+        // The requested shell is not listed, so /bin/zsh runs. ZDOTDIR is empty, so no user profile is read.
+        let lookup = LoginShellLookup(
+            shellPath: directory + "/other/zsh",
+            environment: ["HOME": directory, "ZDOTDIR": directory, "PATH": bin + ":/usr/bin:/bin"],
+            workingDirectory: directory,
+            allowedShellsFile: try makeShellsFile(directory, [])
+        )
+        let locator = ExecutableLocator(searchDirectories: [], loginShell: lookup)
+        #expect(try await locator.locate(name) == ExecutableLocation(path: expected, source: .loginShell, usedFallbackShell: true))
+    }
+
+    @Test("an unlisted shell resolves to /bin/zsh and is reported as fallback")
+    func unlistedShellIsReportedAsFallback() throws {
+        let directory = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(directory) }
+        let listed = directory + "/bin/zsh"
+        let shells = try makeShellsFile(directory, [listed])
+        let unlisted = LoginShellLookup(
+            shellPath: directory + "/other/zsh", environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(unlisted.effectiveShell == ResolvedShell(path: "/bin/zsh", isFallback: true))
+        // Even when the requested shell is /bin/zsh itself, an unlisted shell is still a fallback.
+        let unlistedZsh = LoginShellLookup(
+            shellPath: "/bin/zsh", environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(unlistedZsh.effectiveShell == ResolvedShell(path: "/bin/zsh", isFallback: true))
+        let listedLookup = LoginShellLookup(
+            shellPath: listed, environment: Support.environment, workingDirectory: directory,
+            allowedShellsFile: shells)
+        #expect(listedLookup.effectiveShell == ResolvedShell(path: listed, isFallback: false))
     }
 }

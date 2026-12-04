@@ -82,3 +82,8 @@ Opening the chat (`acknowledge`) clears the markers that the user has seen:
 Reason: the marker is meant to show what still waits for the user. Failures that the user has already looked at do not need to stay visible.
 
 Amendment 2026-12-04: an error stays visible when a later turn ends normally; it is cleared by acknowledge or by a new user message. Refines D3.
+
+## D13: Project settings are not loaded (2026-12-04, supplements D7 and D1)
+The app starts Claude with `--setting-sources user` and `--permission-mode default`. Project and local settings (`.claude/settings.json`, `.claude/settings.local.json`) are not loaded, so a repository cannot grant permissions, add hooks or inject environment variables.
+Reason: a repository can carry permission allow rules, `bypassPermissions`, hooks and env that Claude would apply without asking the app. That would bypass the approvals and the D7 blocklist.
+Open unknowns: whether the project CLAUDE.md is still loaded, and whether the user's own permission rules still apply. Both are to be checked with one real run, which is not yet done.

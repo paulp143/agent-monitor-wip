@@ -1,0 +1,522 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import AgentMonitorCore
+
+@Suite("ClaudeSession", .reapsChildProcesses, .timeLimit(.minutes(1)))
+struct ClaudeSessionTests {
+    typealias Fake = ClaudeFakeChild
+
+    /// Starts a session on the permission recording: stdout up to the control_request, stdin echoed to stderr.
+    private func permissionSession(_ directory: String) throws -> (session: ClaudeSession, events: EventCollector, requestId: String) {
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let process = try Fake.launch("cat \"$1\"; exec cat >&2", files: [out])
+        let session = ClaudeSession(process: process, resumedSessionId: nil)
+        return (session, EventCollector(session.subscribe()), requestId)
+    }
+
+    /// The `control_request` input of the permission recording, needed to compare the echoed response.
+    private func permissionInput() throws -> JSONValue {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        return try #require(request["request"]?["input"])
+    }
+
+    /// The `control_request` input of the ask_user recording, needed to compare the echoed answer.
+    private func questionInput() throws -> JSONValue {
+        let request = try #require(try ClaudeFixture.outLines("ask_user").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        return try #require(request["request"]?["input"])
+    }
+
+    /// The error of a `respond` call, or `nil` if it succeeded.
+    private func attemptRespond(_ session: ClaudeSession, _ requestId: String) async -> ClaudeSessionError? {
+        do {
+            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    // MARK: T12 - stream consumption, stderr, send
+
+    @Test("fixture text lines arrive as events, start with processStarted and end with processExited")
+    func fixtureLinesBecomeEvents() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let out = try Fake.writeLines(try Fake.outTexts(try ClaudeFixture.load("text")), named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        await events.finished()
+        #expect(events.snapshot.map(\.kind) == ["processStarted", "sessionInfo", "assistantText", "rateLimit", "turnEnded", "processExited"])
+    }
+
+    @Test("stderr is consumed with no subscriber")
+    func stderrIsConsumedWithoutSubscriber() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let lines = (1...5).map { "stderr line \($0)" }
+        let file = try Fake.writeLines(lines, named: "err.txt", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\" >&2; exit 0", files: [file]), resumedSessionId: nil)
+        session.start()
+        await session.waitUntilFinished()
+        #expect(session.stderrLinesConsumed == 5)
+    }
+
+    @Test("send(prompt:) publishes userMessage and writes the user line")
+    func sendPublishesAndWrites() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        let prompt = "Remember the word: kiwi. Reply with ok."
+        try await session.send(prompt: prompt)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(snapshot.contains(.userMessage(UserMessage(text: prompt, isSynthetic: false))))
+        // The child echoed the line it read; it equals the recorded user line of resume_1.
+        let recorded = try #require(try ClaudeFixture.load("resume_1").first { $0.dir == "in" }).line
+        let echoed = try #require(try Fake.stderrObjects(snapshot, type: "user").first)
+        #expect(echoed == recorded)
+    }
+
+    // MARK: T13 - permission responses
+
+    @Test("waitUntilFinished before start starts the session and returns after processExited")
+    func waitBeforeStartStartsAndReturns() async throws {
+        let session = ClaudeSession(process: try Fake.launch("exit 0", files: []), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        let finished = Mutex(false)
+        let waiting = Task {
+            await session.waitUntilFinished()
+            finished.withLock { $0 = true }
+        }
+        // Polls instead of awaiting, so a hang fails this test instead of blocking it.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !finished.withLock({ $0 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(finished.withLock { $0 })
+        await waiting.value
+        await events.finished()
+        #expect(events.snapshot.map(\.kind) == ["processStarted", "processExited"])
+    }
+
+    @Test("send before start publishes processStarted before the userMessage")
+    func sendBeforeStartPublishesProcessStartedFirst() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        let prompt = "first prompt"
+        let sending = Task { try await session.send(prompt: prompt) }
+        try await events.waitUntil { $0.contains { $0.kind == "userMessage" } }
+        let beforeStart = events.snapshot.map(\.kind)
+        // A no-op once send has started the session; without it the send below would wait forever.
+        session.start()
+        #expect(beforeStart.first == "processStarted")
+        try await sending.value
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+    }
+
+    @Test("interrupt before start does not hang and writes the interrupt line")
+    func interruptBeforeStartWrites() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        try await ProcessTestSupport.withTimeout(.seconds(10)) {
+            try await session.interrupt()
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(Fake.stderrTexts(events.snapshot).first == (try ClaudeInput.interrupt(requestId: "amw-int-1").line()))
+    }
+
+    @Test("respond allow writes the control_response and publishes requestResolved")
+    func respondAllowWritesAndResolves() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: .allow(updatedInput: nil), originalInput: try permissionInput()
+        ).line()
+        let expectedValue = try JSONValue(parsing: Data(expected.utf8))
+        #expect(echoes.first == expectedValue)
+        #expect(snapshot.contains(.requestResolved(RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: .user))))
+    }
+
+    @Test("respond to an unknown id throws requestNotPending")
+    func respondToUnknownIdThrows() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, _, _) = try permissionSession(directory)
+        session.start()
+        await #expect(throws: ClaudeSessionError.requestNotPending("missing")) {
+            try await session.respond(to: "missing", with: .deny(message: "no"), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+    }
+
+    @Test("two concurrent responds for one id write exactly one control_response line")
+    func concurrentRespondsWriteOnce() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        async let first = attemptRespond(session, requestId)
+        async let second = attemptRespond(session, requestId)
+        let results = await [first, second]
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(results.filter { $0 == nil }.count == 1)
+        #expect(results.compactMap { $0 } == [.requestNotPending(requestId)])
+        #expect(try Fake.stderrObjects(snapshot, type: "control_response").count == 1)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+    }
+
+    @Test("a pending request is cancelled before processExited when the child exits, and respond then throws")
+    func pendingRequestIsCancelledOnExit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        // The child exits on its own, so the request is still pending at exit.
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exit 0", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        await events.finished()
+        let snapshot = events.snapshot
+        let resolution = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(resolution)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        await #expect(throws: ClaudeSessionError.requestNotPending(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        }
+    }
+
+    @Test("a response that the child exits after reading is resolved before processExited")
+    func resolutionOfAResponseIsPublishedBeforeExit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        // Prints the request, reads the response line from stdin, then exits at once.
+        let process = try Fake.launch("cat \"$1\"; read -r line; exit 0", files: [out])
+        // The write is done, but the result is not reported until the child has exited. This is the window in which
+        // the exit could overtake the resolution; the wait makes it happen on every run.
+        let session = ClaudeSession(process: process, resumedSessionId: nil, afterWrite: {
+            do {
+                _ = try await process.waitForExit()
+            } catch {
+                Issue.record("waiting for the child exit failed: \(error)")
+            }
+        })
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        await events.finished()
+        let snapshot = events.snapshot
+        let resolution = RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: .user)
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(resolution)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+    }
+
+    /// Starts a session on the ask_user recording: stdout up to the AskUserQuestion control_request.
+    private func questionSession(_ directory: String) throws -> (session: ClaudeSession, events: EventCollector, requestId: String) {
+        let records = try ClaudeFixture.load("ask_user")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let process = try Fake.launch("cat \"$1\"; exec cat >&2", files: [out])
+        let session = ClaudeSession(process: process, resumedSessionId: nil)
+        return (session, EventCollector(session.subscribe()), requestId)
+    }
+
+    @Test("allow on a question throws decisionDoesNotFit and keeps the question pending")
+    func allowOnQuestionDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try questionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "question" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .user, ruleId: nil)
+        }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: .object([:])), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        // Still pending at the exit, so the only resolution is the cancellation of the exit.
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        #expect(events.snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        #expect(events.snapshot.contains(.requestResolved(cancelled)))
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("an answer on a permission request throws decisionDoesNotFit and writes nothing")
+    func answerOnPermissionDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .answer(["question": "Blue"]), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("an updated input that is not a JSON object throws decisionDoesNotFit")
+    func nonObjectUpdatedInputDoesNotFit() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.respond(to: requestId, with: .allow(updatedInput: .string("not an object")), decidedBy: .user, ruleId: nil)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
+    @Test("respond with an answer to a question echoes the answers and resolves as answered")
+    func answerToQuestionIsEchoedAndResolved() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try questionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "question" } }
+        let answers = ["Do you prefer red or blue?": "Blue"]
+        try await session.respond(to: requestId, with: .answer(answers), decidedBy: .user, ruleId: nil)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: .answer(answers), originalInput: try questionInput()
+        ).line()
+        #expect(echoes.first == (try JSONValue(parsing: Data(expected.utf8))))
+        let resolution = RequestResolution(requestId: requestId, outcome: .answered, decidedBy: .user, answers: answers)
+        #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
+    }
+
+    @Test("respond with deny(message:) echoes the denial and resolves as denied with the message and rule id")
+    func denyPermissionIsEchoedAndResolved() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        let decision = ClaudeRequestDecision.deny(message: "Not in this project")
+        try await session.respond(to: requestId, with: decision, decidedBy: .autoRule, ruleId: "r1")
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        #expect(echoes.count == 1)
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: decision, originalInput: try permissionInput()
+        ).line()
+        #expect(echoes.first == (try JSONValue(parsing: Data(expected.utf8))))
+        let resolution = RequestResolution(
+            requestId: requestId, outcome: .denied, decidedBy: .autoRule, message: "Not in this project", ruleId: "r1"
+        )
+        #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
+    }
+
+    // MARK: T14 - interrupt, stop, order
+
+    @Test("interrupt writes the interrupt line and the next error result maps to interrupted")
+    func interruptGivesInterrupted() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("cancel")
+        let index = try #require(records.firstIndex { $0.dir == "in" && $0.line["request"]?["subtype"]?.stringValue == "interrupt" })
+        let before = try Fake.writeLines(try Fake.outTexts(records[..<index]), named: "before.ndjson", in: directory)
+        let after = try Fake.writeLines(try Fake.outTexts(records[(index + 1)...]), named: "after.ndjson", in: directory)
+        // Reads the interrupt line from stdin, echoes it to stderr, then emits the rest of the turn with its result.
+        let script = "cat \"$1\"; read -r line; printf '%s\\n' \"$line\" >&2; cat \"$2\"; exec cat >&2"
+        let session = ClaudeSession(process: try Fake.launch(script, files: [before, after]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await session.interrupt()
+        try await events.waitUntil { $0.contains { $0.kind == "turnEnded" } }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let end = try #require(ClaudeEventMapperTests.turnEnds(snapshot).first)
+        #expect(end.outcome == .interrupted)
+        let expectedLine = try ClaudeInput.interrupt(requestId: "amw-int-1").line()
+        #expect(Fake.stderrTexts(snapshot).first == expectedLine)
+    }
+
+    @Test("an interrupt whose write fails does not make the next error result interrupted")
+    func failedInterruptWriteLeavesFailedOutcome() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let errorResult = #"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"s"}"#
+        let result = try Fake.writeLines([errorResult], named: "result.ndjson", in: directory)
+        let marker = directory + "/interrupt-failed"
+        // Closes its end of stdin and says so, so the interrupt write gets EPIPE. It then waits for the marker file,
+        // which the test creates only after interrupt() has thrown, and prints the error result after that.
+        let script = "exec 0<&-; echo ready; while [ ! -e \"$2\" ]; do sleep 0.01; done; cat \"$1\""
+        let session = ClaudeSession(process: try Fake.launch(script, files: [result, marker]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "unknown" } }
+        await #expect(throws: ClaudeSessionError.writeFailed(errno: EPIPE)) {
+            try await session.interrupt()
+        }
+        try Data().write(to: URL(fileURLWithPath: marker))
+        try await events.waitUntil { $0.contains { $0.kind == "turnEnded" } }
+        await session.waitUntilFinished()
+        await events.finished()
+        let end = try #require(ClaudeEventMapperTests.turnEnds(events.snapshot).first)
+        #expect(end.outcome == .failed)
+    }
+
+    @Test("stop with a pending permission request cancels it, then publishes processExited with stopRequested")
+    func stopCancelsPendingPermission() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        let resolved = try #require(snapshot.firstIndex(of: .requestResolved(cancelled)))
+        let exited = try #require(snapshot.firstIndex { $0.kind == "processExited" })
+        #expect(resolved < exited)
+        #expect(snapshot.filter { $0.kind == "requestResolved" }.count == 1)
+        guard case .processExited(let exit) = snapshot.last else {
+            Issue.record("the last event is not processExited")
+            return
+        }
+        #expect(exit.stopRequested)
+    }
+
+    @Test("a failed respond write keeps the request pending: a retry writes again and does not resolve it")
+    func failedWriteKeepsRequestPending() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        let out = try Fake.writeLines(try Fake.outTexts(records[...end]), named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let marker = directory + "/responses-done"
+        // Closes its end of stdin before it prints the request, so every write to stdin fails with EPIPE. It stays
+        // alive until the test creates the marker file, which happens only after both responses have been attempted.
+        // Once the child has exited, a write reports requestNotPending or stdinClosed instead, so the child must not
+        // exit on a timer.
+        let script = "exec 0<&-; cat \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.01; done"
+        let session = ClaudeSession(process: try Fake.launch(script, files: [out, marker]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        let first = await attemptRespond(session, requestId)
+        let second = await attemptRespond(session, requestId)
+        let errors = [first, second].compactMap { $0 }
+        #expect(errors == [.writeFailed(errno: EPIPE), .writeFailed(errno: EPIPE)])
+        try Data().write(to: URL(fileURLWithPath: marker))
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        // The failed writes resolved nothing; the request was still pending at the exit.
+        let cancelled = RequestResolution(requestId: requestId, outcome: .cancelled, decidedBy: .app, message: "process exited")
+        #expect(events.snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(cancelled)])
+    }
+
+    @Test("stop publishes stopRequested then processExited(stopRequested: true)")
+    func stopPublishesStopRequested() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "empty.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(snapshot.map(\.kind) == ["processStarted", "stopRequested", "processExited"])
+        guard case .processExited(let exit) = snapshot.last else {
+            Issue.record("the last event is not processExited")
+            return
+        }
+        #expect(exit.stopRequested)
+    }
+
+    @Test("100 sends enqueued one after another arrive in order")
+    func sendsArriveInOrder() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "empty.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        for index in 0..<100 {
+            try await session.send(prompt: "message \(index)")
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let texts = try Fake.stderrObjects(events.snapshot, type: "user").map { echoed -> String in
+            try #require(echoed["message"]?["content"]?[0]?["text"]?.stringValue)
+        }
+        #expect(texts == (0..<100).map { "message \($0)" })
+    }
+}

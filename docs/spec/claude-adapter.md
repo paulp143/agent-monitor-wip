@@ -1,0 +1,126 @@
+# Claude Code adapter (Core)
+
+The Claude Code adapter maps the stream-json I/O of `claude` (2.1.318 is the recorded version) to the protocol-neutral
+`AgentEvent`s of `docs/spec/event-model.md`. Everything is in `Core/Claude/`; the protocol-neutral parts it feeds are in
+`Core/Events` and `Core/Session`, which do not change.
+
+Recordings: `Tests/Fixtures/claude/*.ndjson` (14 redacted scenarios, see `docs/research/s0-findings.md`). The argv and
+the line shapes are in `docs/spec/cli-interfaces.md`.
+
+## Components
+
+| Type | File | Role |
+|---|---|---|
+| `ClaudeEventMapper` | `Core/Claude/ClaudeEventMapper.swift` | Pure: one stdout line to `[AgentEvent]`, one stderr line to `.stderr`. Tracks pending requests and the interrupt flag. |
+| `ClaudeInput` | `Core/Claude/ClaudeInput.swift` | Encodes one stdin line: user message, control response (allow, deny, answer), interrupt. |
+| `ClaudeToolEdits` | `Core/Claude/ClaudeToolEdits.swift` | `FileEdit`s of a tool call (Edit only, see OPEN-1). |
+| `ClaudeToolDetails` | `Core/Claude/ClaudeToolDetails.swift` | Chooses `ToolResult.details`. |
+| `ClaudeLaunch` | `Core/Claude/ClaudeLaunch.swift` | Argv and launch configuration (OPEN-7). |
+| `ClaudeSession` | `Core/Claude/ClaudeSession.swift` | Wraps a launched `ChildProcess`: sole reader of both streams, serial writer of stdin, fan-out of events, host events. |
+| `Broadcast` | `Core/Support/Broadcast.swift` | Fan-out of the session's events to any number of subscribers. |
+
+`ClaudeSession` keeps all mapper state and the in-flight set under one lock. No `await` happens while the lock is held.
+
+## Mapping
+
+Every `unknown` event is `.unknown(UnknownEvent(agentKind: .claude, type:, raw:))`. The table writes `unknown(type:, raw:)`
+for short. `type` is `"type"` or `"type/subtype"`, or `"assistant/<block type>"` and `"user/<block type>"` for an
+unmapped content block.
+
+| Claude line (stdout) | AgentEvent |
+|---|---|
+| `system/init` | `sessionInfo` (`session_id`, `model`, `cwd`, `tools`, `permissionMode`, `claude_code_version`). Once per turn; applying it twice is harmless. |
+| `system/<other>`, `stream_event`, `control_response` | `unknown` |
+| `assistant`, block `text` | `assistantText(text, messageId, parentToolCallId)` |
+| `assistant`, block `thinking` | `thinking(text)`; the text is `""` in the recordings |
+| `assistant`, block `tool_use` | `toolCall(id, name, input, edits)`; the id maps to the name for `details` |
+| `assistant`, other block | `unknown` |
+| `assistant` with top-level `error` | the text events, then `agentError(message: joined text, code: error)` |
+| `user`, block `tool_result` | `toolResult(toolCallId, content, isError, details)`; removes a pending request with that tool call id |
+| `user`, block `text` (stdout) | `userMessage(text, isSynthetic: true)`, e.g. `[Request interrupted by user]` |
+| `control_request`, `can_use_tool`, `tool_name == "AskUserQuestion"`, `questions` parse | `question(UserQuestion)` |
+| `control_request`, `can_use_tool`, other tools, or `questions` do not parse | `permissionRequest(...)` (never stalls Claude) |
+| `control_request`, other subtype, or no `tool_name` | `unknown` (OPEN-2) |
+| `rate_limit_event` with string `rate_limit_info.status` | `rateLimit(status, limitType, resetsAt: nil)` (OPEN-4) |
+| `rate_limit_event` without a string status | `unknown` (no status is invented) |
+| `result` with boolean `is_error` | `turnEnded`, see Turn outcome. A `result` without `is_error` is `unknown` |
+| unknown `type` | `unknown` with the complete raw object |
+| not a JSON object (or not JSON) | `unknown(type: nil, raw: .string(text))` |
+| truncated line (`isTruncated`) | `agentError(code: "claude.truncatedLine")` and `unknown(type: nil, raw: .string(first 65536 bytes, lossy))`. Never parsed. |
+| stderr line | `stderr(StderrLine(text, isTruncated))`, never parsed |
+
+`ToolResult.details` keeps the `tool_use_result` object for Edit, MultiEdit, Write, AskUserQuestion and Bash. It is
+`nil` for Read and all other tools, and for a string `tool_use_result` (an error copy of the content). Details are
+attached only if the line holds exactly one `tool_result` block.
+
+`FileEdit`: Edit only, as `FileEdit(path: file_path, [TextReplacement(old_string, new_string)])`. Write and MultiEdit give
+`[]` until a recording shows their input (OPEN-1).
+
+`TurnEnd` fields are copied from the result: `subtype`, `stop_reason`, `terminal_reason`, `result` (as `resultText`,
+absent in cancel), `errors` (only if every element is a string, OPEN-6), `total_cost_usd`, `duration_ms`,
+`duration_api_ms`, `num_turns`, `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
+`cache_creation_input_tokens`, `output_tokens_details.thinking_tokens`) and `session_id`.
+
+## Stdin
+
+`ClaudeInput.line()` produces one compact JSON object without a newline. The shapes are equal to the recorded `in` lines
+after parsing (`ClaudeInputTests`):
+
+- user message: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":…}]}}`
+- allow: `{"type":"control_response","response":{"subtype":"success","request_id":ID,"response":{"behavior":"allow","updatedInput":INPUT}}}`. `INPUT` is the override, or the original input.
+- deny: the same with `"behavior":"deny","message":MSG`.
+- answer: allow, where `updatedInput` is the original input plus `"answers": {question text: label}`.
+- interrupt: `{"type":"control_request","request_id":ID,"request":{"subtype":"interrupt"}}`. The session uses `amw-int-<n>` as ID.
+
+## Permission flow
+
+1. A `can_use_tool` request is stored as pending (`ClaudePendingRequest`: id, kind, tool call id, input). It is emitted as
+   `permissionRequest` or `question`. A repeated id keeps the first entry.
+2. `respond(to:with:decidedBy:ruleId:)` checks, under the lock: the id is pending and not already in flight, a
+   `.answer` fits a question, and an `updatedInput` is an object. Otherwise it throws `requestNotPending` or
+   `decisionDoesNotFit` and writes nothing. The id is marked in flight, and the line is queued in the same step.
+3. The sender writes the line. On success the in-flight mark is removed, the pending request is removed, and
+   `requestResolved(outcome: allowed | denied | answered, decidedBy, message, answers, ruleId)` is published. If a
+   `tool_result` or a `result` already removed the request, nothing is published. On failure the in-flight mark is removed
+   and the request stays pending, so a retry is possible.
+4. A `tool_result` for the pending tool call, and a `result`, remove the pending entry silently.
+5. stdin stays open while a request is pending. Only `stop(_:)` closes it.
+6. When the process exits, after both output streams are read to the end, every pending request is published as
+   `requestResolved(outcome: cancelled, decidedBy: app, message: "process exited")`. Then `processExited`, then all streams
+   finish. A later `respond` throws (`requestNotPending` or `stdinClosed`).
+
+## Turn outcome
+
+- `is_error == false`: `completed`.
+- `is_error == true` and the interrupt flag is set: `interrupted`. A user cancel is a turn end, not an error (D12).
+- `is_error == true` otherwise: `failed`. `subtype` is copied and never decides the outcome (`error_model` has `subtype: success`).
+- The flag is set by `interrupt()` before the interrupt line is queued, and by `stop(_:)` before the child is signalled.
+  It is cleared by every `result` and by `send(prompt:)`.
+- Accepted gap: an interrupt followed by `send(prompt:)` before the interrupted `result` arrives reports that result as
+  `failed`. S5 sends prompts only while idle.
+
+## Session order
+
+- `processStarted` is the first event. `processExited` is the last one, then the streams finish.
+- stdout order is kept. The order of stdout and stderr lines relative to each other is not guaranteed.
+- `userMessage` is published before its write. A failed write adds `agentError(code: "host.stdinWriteFailed")`.
+- `send`, `respond` and `interrupt` are queued and written one after another by one sender task. Calls made before
+  `start()` wait until the session runs.
+- `stop(_:)` calls `start()` if the session was not started, so that the process is reaped and reported.
+- stderr is read for the whole process lifetime, also without subscribers.
+
+## Open points
+
+Decisions and assumptions. Each is either decided or safe to build with the default shown.
+
+1. **Write and MultiEdit input shapes** (decided): Edit only. No recording exists for the others.
+2. **Other `control_request` subtypes** (hooks, MCP): none recorded. Default: `unknown`. Claude may wait for an answer. Needs a recording.
+3. **Interrupt while a request is pending or a tool runs**: only recorded during streamed text. Default: no special handling; the sweep in the permission flow covers it.
+4. **`rateLimit.resetsAt` unit** (seconds or milliseconds): the recordings redact it. Default: `nil`.
+5. **multiSelect answer format**: only single-select answers are recorded. Default: the single-select shape.
+6. **`result.errors` shape in other errors**: only the cancel recording has it (a string array). Default: copied only as a string array.
+7. **Launch argv** (decided): the isolation flags, permissions through `--permission-prompt-tool stdio`, no bypass or budget flag. See `docs/spec/cli-interfaces.md`.
+   **Assumption, checked only manually:** `can_use_tool` arrives on stdout with this argv. The recordings prove it only with `--permission-mode manual`. A real run with the exact argv and a prompt that needs permission must show a `control_request/can_use_tool` line. If not, the argv decision must be revisited.
+8. **`initialize` control request**: not sent. The recordings got `can_use_tool` without it.
+9. **Timeout of a pending `can_use_tool`**: not observed. Default: no host timeout.
+10. **`docs/spec/cli-interfaces.md`**: created in S4 from `docs/research/s0-findings.md`.

@@ -25,6 +25,8 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 |---|---|---|
 | `App/` | `AgentMonitorWhip` (app) | SwiftUI views, app lifecycle. May import anything. |
 | `Core/` | `AgentMonitorCore` (framework) | Platform-independent logic: models, protocol parsers, rules, storage. |
+| `Core/Claude/` | `AgentMonitorCore` (framework) | Claude Code adapter: stream-json mapper, stdin encoder, launch argv, session. Spec: `docs/spec/claude-adapter.md`. |
+| `Core/Support/` | `AgentMonitorCore` (framework) | Small Core helpers without a domain meaning (`Broadcast`, event fan-out). |
 | `Tests/CoreTests/` | `AgentMonitorCoreTests` | Unit tests for Core with Swift Testing. |
 | `Tests/Fixtures/` | no target | Redacted CLI recordings from S0. Tests load them by path relative to `#filePath`. |
 | `Config/` | no target | Code-signing entitlements, referenced by `CODE_SIGN_ENTITLEMENTS` (not a synchronized group). |

@@ -13,18 +13,19 @@ Recorded with claude 2.1.318 (Claude Code), model `claude-haiku-5-5`.
 
 ```
 -p --input-format stream-json --output-format stream-json --verbose
---setting-sources project --strict-mcp-config --disable-slash-commands
---permission-prompts host --permission-prompt-tool stdio
+--setting-sources user --strict-mcp-config --disable-slash-commands
+--permission-prompts host --permission-prompt-tool stdio --permission-mode default
 [--model M]
 [--resume Y | --session-id X]
 ```
 
-- `--setting-sources project`, `--strict-mcp-config` and `--disable-slash-commands` isolate the run from the user's
-  configuration (S0 P-C4 and the realcfg comparison: the same tool results, no MCP servers, no slash commands).
+- `--setting-sources user` (H1 option A, D13): project and local settings are not loaded, so a repository cannot grant
+  permissions, add hooks or inject env. `--strict-mcp-config` and `--disable-slash-commands` isolate the run further
+  (S0 P-C4 and the realcfg comparison: the same tool results, no MCP servers, no slash commands).
 - `--permission-prompt-tool stdio` forwards permission requests to the host on stdout (P-C1, addendum).
   `--permission-prompts host` alone makes Claude reject (addendum).
 - `--resume` and `--session-id` are exclusive. `--resume` wins (resume_2).
-- Not used: `--permission-mode`, bypass modes, `--dangerously-skip-permissions`, `--bare`, `--max-budget-usd`.
+- `--permission-mode default` is passed explicitly (D13). Not used: bypass modes, `--dangerously-skip-permissions`, `--bare`, `--max-budget-usd`.
 - Open: a real run with this exact argv must show a `control_request/can_use_tool` line (manual check, S4).
 
 The working directory is the canonical project path (D10). The environment is the final child environment.

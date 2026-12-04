@@ -68,6 +68,16 @@ struct ChildProcessLifecycleTests {
         #expect(await Support.waitUntilGone(grandchild))
     }
 
+    @Test("signalGroup reaches a grandchild while the leader ignores the signal")
+    func signalGroupReachesGrandchildren() async throws {
+        // `trap ''` must come after `sleep 30 &`, otherwise the grandchild inherits the ignored TERM.
+        let process = try Support.shell("sleep 30 & trap '' TERM; echo $!; wait; while :; do sleep 0.05; done")
+        let grandchild = try #require(pid_t(try await Support.firstLine(process.stdoutLines).text))
+        #expect(process.signalGroup(SIGTERM))
+        #expect(await Support.waitUntilGone(grandchild, timeout: .seconds(3)))
+        #expect(process.currentState == .running)
+    }
+
     @Test("Unexpected exit: grandchildren are killed and their open pipe does not block")
     func unexpectedExitKillsGrandchildren() async throws {
         let process = try Support.shell("sleep 30 & echo $!; exit 3")
@@ -106,7 +116,7 @@ struct ChildProcessLifecycleTests {
     func stopSurvivesCancellation() async throws {
         let process = try Support.shell("trap '' INT; echo ready; while :; do sleep 0.05; done")
         #expect(try await Support.firstLine(process.stdoutLines).text == "ready")
-        let stopper = Task { await process.stop(Support.fastStop) }
+        let stopper = Task { await process.stop(Support.stopPolicy(expecting: .terminate)) }
         stopper.cancel()
         let exit = try await Support.exit(of: process)
         #expect(exit.stopStage == .terminate)

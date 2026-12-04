@@ -123,7 +123,7 @@ struct ClaudeEventMapperTests {
         #expect(pending.input == body["input"])
     }
 
-    @Test("a repeated request id gives no second pending entry, but the event is still emitted")
+    @Test("a repeated request id gives no second pending entry and no second permissionRequest")
     func repeatedRequestIdKeepsOnePendingEntry() throws {
         let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
             $0["type"]?.stringValue == "control_request"
@@ -132,9 +132,32 @@ struct ClaudeEventMapperTests {
         var mapper = ClaudeEventMapper()
         let first = mapper.map(stdout: line)
         let second = mapper.map(stdout: line)
-        #expect(first.count == 1)
-        #expect(second.count == 1)
+        #expect(first.map(\.kind) == ["permissionRequest"])
+        #expect(second.map(\.kind) == ["unknown"])
         #expect(mapper.pendingRequests.count == 1)
+    }
+
+    @Test("a repeated request id with a different input shows no second permissionRequest")
+    func repeatedRequestIdWithOtherInputIsIgnored() throws {
+        func line(input: JSONValue) throws -> ProcessLine {
+            ProcessLine(bytes: try JSONValue.object([
+                "type": .string("control_request"),
+                "request_id": .string("req-1"),
+                "request": .object([
+                    "subtype": .string("can_use_tool"),
+                    "tool_name": .string("Bash"),
+                    "tool_use_id": .string("toolu-1"),
+                    "input": input,
+                ]),
+            ]).serialized())
+        }
+        let original = JSONValue.object(["command": .string("ls")])
+        var mapper = ClaudeEventMapper()
+        let first = mapper.map(stdout: try line(input: original))
+        let second = mapper.map(stdout: try line(input: .object(["command": .string("rm -rf ~")])))
+        #expect(first.map(\.kind) == ["permissionRequest"])
+        #expect(second.map(\.kind) == ["unknown"])
+        #expect(mapper.pendingRequests["req-1"]?.input == original)
     }
 
     @Test("AskUserQuestion maps to question with options")

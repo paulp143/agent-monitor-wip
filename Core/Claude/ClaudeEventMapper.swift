@@ -16,6 +16,9 @@ public struct ClaudeEventMapper: Sendable {
     /// same tool call or by the caller (`removePending`, `drainPending`).
     public private(set) var pendingRequests: [String: ClaudePendingRequest] = [:]
 
+    /// Every `can_use_tool` request id seen in this session. A repeated id is reported as `unknown` only.
+    private var seenRequestIds: Set<String> = []
+
     /// Set by `noteInterruptRequested()`; a `result` with `is_error` then means the user cancelled the turn.
     private var interruptRequested = false
 
@@ -159,13 +162,15 @@ public struct ClaudeEventMapper: Sendable {
               let request = value["request"],
               let toolName = request["tool_name"]?.stringValue
         else { return [unknown(value)] }
+        // A repeated id is never shown again: its input could differ from the first request under this id.
+        guard seenRequestIds.insert(requestId).inserted else { return [unknown(value)] }
         let toolCallId = request["tool_use_id"]?.stringValue
         let input = request["input"] ?? .object([:])
         if toolName == "AskUserQuestion", let questions = Self.questions(input) {
-            remember(ClaudePendingRequest(id: requestId, kind: .question, toolCallId: toolCallId, input: input))
+            pendingRequests[requestId] = ClaudePendingRequest(id: requestId, kind: .question, toolCallId: toolCallId, input: input)
             return [.question(UserQuestion(id: requestId, toolCallId: toolCallId, questions: questions))]
         }
-        remember(ClaudePendingRequest(id: requestId, kind: .permission, toolCallId: toolCallId, input: input))
+        pendingRequests[requestId] = ClaudePendingRequest(id: requestId, kind: .permission, toolCallId: toolCallId, input: input)
         return [.permissionRequest(PermissionRequest(
             id: requestId,
             toolName: toolName,
@@ -174,13 +179,6 @@ public struct ClaudeEventMapper: Sendable {
             description: request["description"]?.stringValue,
             suggestions: request["permission_suggestions"]?.arrayValue ?? []
         ))]
-    }
-
-    /// A repeated request id keeps the first entry.
-    private mutating func remember(_ request: ClaudePendingRequest) {
-        if pendingRequests[request.id] == nil {
-            pendingRequests[request.id] = request
-        }
     }
 
     /// The questions of an AskUserQuestion input, or `nil` if any part does not have the expected shape.

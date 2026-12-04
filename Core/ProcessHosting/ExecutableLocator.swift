@@ -45,19 +45,26 @@ public struct ExecutableLocator: Sendable {
         self.loginShell = loginShell
     }
 
-    /// Default for the app: `ProcessEnvironment.defaultSearchPath`, then the user's login shell.
+    /// Default for the app: `ProcessEnvironment.defaultSearchPath` of the account's home, then the account's login shell.
     ///
-    /// The shell comes from the user database (`getpwuid`), not from `$SHELL`: the environment of a GUI app
-    /// can be changed via `launchctl setenv`; the account's login shell cannot be changed without the user's
-    /// password (`chsh`), and only to a shell listed in /etc/shells. This is defense in depth, not protection
-    /// against a local attacker: code that can run as the user can also edit `~/.zprofile`, which `-l` reads.
-    public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> ExecutableLocator {
-        let home = environment["HOME"] ?? NSHomeDirectory()
+    /// Home and shell come from the user database (`account`, default `UserAccount.current()`), not from the
+    /// environment: a GUI app's environment can be changed via `launchctl setenv`, the account cannot be changed
+    /// without the user's password (`chsh`). The environment's `HOME` is only a fallback when there is no account.
+    /// The login shell is only used if it is listed in /etc/shells (see `LoginShellLookup`). This is defense in
+    /// depth, not protection against a local attacker: code that can run as the user can also edit `~/.zprofile`,
+    /// which `-l` reads.
+    public static func standard(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        account: UserAccount? = UserAccount.current()
+    ) -> ExecutableLocator {
+        let home = account?.homeDirectory ?? environment["HOME"] ?? NSHomeDirectory()
+        let searchPath = ProcessEnvironment.defaultSearchPath(home: home)
+        let overrides = account.map(ProcessEnvironment.accountOverrides) ?? [:]
         return ExecutableLocator(
-            searchDirectories: ProcessEnvironment.defaultSearchPath(home: home),
+            searchDirectories: searchPath,
             loginShell: LoginShellLookup(
-                shellPath: LoginShellLookup.accountLoginShell() ?? LoginShellLookup.fallbackShell,
-                environment: ProcessEnvironment.make(base: environment, searchPath: ProcessEnvironment.defaultSearchPath(home: home))
+                shellPath: account?.loginShell ?? LoginShellLookup.fallbackShell,
+                environment: ProcessEnvironment.make(base: environment, searchPath: searchPath, overrides: overrides)
             )
         )
     }

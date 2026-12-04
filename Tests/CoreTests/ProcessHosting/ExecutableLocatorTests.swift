@@ -141,3 +141,20 @@ struct ExecutableLocatorTests {
         }
     }
 }
+
+extension ExecutableLocatorTests {
+    @Test("standard locator searches the account home's .local/bin, not the environment's HOME")
+    func standardLocatorUsesAccountHome() async throws {
+        let home = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(home) }
+        let bin = home + "/.local/bin"
+        try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+        let name = "amw-fake-\(UUID().uuidString.prefix(8))"
+        let expected = try makeExecutable(bin, name)
+        let locator = ExecutableLocator.standard(
+            environment: ["HOME": "/redirected/home"],
+            account: UserAccount(homeDirectory: home, loginShell: nil)
+        )
+        #expect(try await locator.locate(name) == ExecutableLocation(path: expected, source: .searchDirectory))
+    }
+}

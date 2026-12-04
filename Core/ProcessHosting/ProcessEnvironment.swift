@@ -31,6 +31,16 @@ public enum ProcessEnvironment {
         ]
     }
 
+    /// `HOME` and, if the account has one, `SHELL` from the user database. Meant as `overrides` of `make`, so
+    /// the values win over the base environment and cannot be redirected with `launchctl setenv`.
+    public static func accountOverrides(_ account: UserAccount) -> [String: String] {
+        var overrides = ["HOME": account.homeDirectory]
+        if let shell = account.loginShell {
+            overrides["SHELL"] = shell
+        }
+        return overrides
+    }
+
     /// Builds the child's environment.
     /// - Parameters:
     ///   - base: Source of copied values, normally the app's environment.

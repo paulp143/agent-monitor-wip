@@ -4,7 +4,7 @@ import Foundation
 public enum SessionStoreError: Error, Sendable, Hashable {
     case unknownSession(SessionID), notResumable(SessionID), busy(SessionID), notRunning(SessionID)
     case agent(String), storage(StorageError)
-    /// Stub marker (O1): thrown by methods that are declared in S5 step T9 and implemented in T10/T11.
+    /// Stub marker (O1): thrown by methods that are declared in S5 step T9 and implemented in T11.
     /// Removed once T11 is done.
     case unimplemented
 }
@@ -17,11 +17,16 @@ public actor SessionStore {
         var metadata: SessionMetadata
         var state: SessionState
         let log: SessionLogWriter?
+        /// The live process, nil when no process runs (stopped, crashed, launch failed).
         var handle: (any AgentSessionHandle)?
         var usedFallbackShell = false
         /// Records published by this store instance (see `SessionUpdate.record`).
         var sequence = 0
         var pipeline: Task<Void, Never>?
+        /// Counts the launches of this session. A pipeline clears `handle` only if it is still the current one.
+        var generation = 0
+        /// True while a launch is awaited, so that two calls cannot start two processes.
+        var launching = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -91,31 +96,47 @@ public actor SessionStore {
         return id
     }
 
-    /// Sends a prompt. Not implemented before T10.
+    /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or
+    /// `--session-id` with the pending id if the CLI never reported one). Refused with `busy` unless `canSend`.
     public func send(_ prompt: String, to id: SessionID) async throws(SessionStoreError) {
-        throw .unimplemented
+        let handle = try await liveHandle(for: id)
+        try await forward { try await handle.send(prompt: prompt) }
     }
 
-    /// Answers a pending request. Not implemented before T10.
+    /// Answers a pending request. A request that is no longer pending gives `agent` with a message; the state
+    /// does not change.
     public func respond(to requestId: String, in id: SessionID, with decision: UserDecision) async throws(SessionStoreError) {
-        throw .unimplemented
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard let handle = entry.handle else { throw .notRunning(id) }
+        try await forward { try await handle.respond(to: requestId, with: decision) }
     }
 
-    /// Interrupts the running turn. Not implemented before T10.
+    /// Interrupts the running turn.
     public func interrupt(_ id: SessionID) async throws(SessionStoreError) {
-        throw .unimplemented
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard let handle = entry.handle else { throw .notRunning(id) }
+        try await forward { try await handle.interrupt() }
     }
 
     /// Stops the process of a session. Not implemented before T11.
     public func stop(_ id: SessionID) async {}
 
-    /// Starts the session again with its CLI id. Not implemented before T10.
+    /// Starts a stopped or crashed session again through its CLI id. Refused with `busy` while a process runs.
     public func resume(_ id: SessionID) async throws(SessionStoreError) {
-        throw .unimplemented
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard entry.handle == nil else { throw .busy(id) }
+        _ = try await startProcess(id)
     }
 
-    /// Clears the turn end, error and crash markers (D12). Not implemented before T10.
-    public func acknowledge(_ id: SessionID) {}
+    /// Clears the turn end, error and crash markers the user has seen (D12). Pending requests stay.
+    public func acknowledge(_ id: SessionID) {
+        guard let entry = entries[id] else { return }
+        entry.state.acknowledge()
+        if !persistMetadataIfChanged(entry, movesPendingId: false) {
+            publishWarning(.init(message: "Writing the session metadata failed.", code: "host.metadataWriteFailed"), entry)
+        }
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
 
     /// Stops every running session in parallel. Not implemented before T11.
     public func stopAll(timeout: Duration) async {}
@@ -145,11 +166,43 @@ public actor SessionStore {
         }
     }
 
-    // MARK: - Pipeline
+    // MARK: - Process start
+
+    /// The live process of a session, started first if it has none.
+    private func liveHandle(for id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        if let handle = entry.handle {
+            guard snapshot(entry).canSend else { throw .busy(id) }
+            return handle
+        }
+        return try await startProcess(id)
+    }
+
+    /// Starts the process of a session that has none. The CLI id is the one from `sessionInfo` (`--resume`), or the
+    /// pending id before the CLI reported one (`--session-id`). A session with neither cannot be started.
+    private func startProcess(_ id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard !entry.launching else { throw .busy(id) }
+        let cliId = entry.metadata.cliSessionId
+        let pendingId = entry.metadata.pendingCliSessionId
+        guard cliId != nil || pendingId != nil else { throw .notResumable(id) }
+        let request = LaunchRequest(
+            project: entry.metadata.project,
+            newCliSessionId: cliId == nil ? pendingId : nil,
+            resumeCliSessionId: cliId
+        )
+        await launch(request, id: id)
+        guard let handle = entry.handle else {
+            throw .agent("Claude could not be started.")
+        }
+        return handle
+    }
 
     /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown.
     private func launch(_ request: LaunchRequest, id: SessionID) async {
         guard let entry = entries[id] else { return }
+        entry.launching = true
+        defer { entry.launching = false }
         let launched: LaunchedSession
         do {
             launched = try await launcher.launch(request)
@@ -157,6 +210,8 @@ public actor SessionStore {
             record(.launchFailed(LaunchFailure(message: "Claude could not be started: \(error)")), in: entry)
             return
         }
+        entry.generation += 1
+        let generation = entry.generation
         entry.handle = launched.handle
         entry.usedFallbackShell = launched.usedFallbackShell
         // Subscribe before start, so that no event of the process is lost.
@@ -165,18 +220,20 @@ public actor SessionStore {
             for await event in events {
                 await self?.ingest(event, id: id)
             }
-            await self?.pipelineEnded(id: id)
+            await self?.pipelineEnded(id: id, generation: generation)
         }
         launched.handle.start()
     }
+
+    // MARK: - Pipeline
 
     private func ingest(_ event: AgentEvent, id: SessionID) {
         guard let entry = entries[id] else { return }
         record(redactor.redact(event), in: entry)
     }
 
-    private func pipelineEnded(id: SessionID) {
-        guard let entry = entries[id] else { return }
+    private func pipelineEnded(id: SessionID, generation: Int) {
+        guard let entry = entries[id], entry.generation == generation else { return }
         entry.handle = nil
         entry.pipeline = nil
     }
@@ -191,21 +248,31 @@ public actor SessionStore {
         entry.sequence += 1
         broadcast.yield(.record(id, sequence: entry.sequence, stamped))
         entry.state.apply(event)
-        let saved = persistMetadataIfChanged(entry, event: event)
+        if case .processExited = event {
+            entry.handle = nil
+        }
+        let movesPendingId: Bool
+        if case .sessionInfo(let info) = event {
+            movesPendingId = info.sessionId != nil
+        } else {
+            movesPendingId = false
+        }
+        let saved = persistMetadataIfChanged(entry, movesPendingId: movesPendingId)
         broadcast.yield(.snapshot(snapshot(entry)))
 
-        var warnings: [AgentError] = []
         if !logged {
-            warnings.append(AgentError(message: "Writing the session log failed.", code: "host.logWriteFailed"))
+            publishWarning(.init(message: "Writing the session log failed.", code: "host.logWriteFailed"), entry)
         }
         if !saved {
-            warnings.append(AgentError(message: "Writing the session metadata failed.", code: "host.metadataWriteFailed"))
+            publishWarning(.init(message: "Writing the session metadata failed.", code: "host.metadataWriteFailed"), entry)
         }
-        for warning in warnings {
-            entry.sequence += 1
-            let warningRecord = AgentEventRecord(timestamp: clock(), event: .agentError(warning))
-            broadcast.yield(.record(id, sequence: entry.sequence, warningRecord))
-        }
+    }
+
+    /// Publishes an `agentError` record that is not logged and does not change the state.
+    private func publishWarning(_ error: AgentError, _ entry: Entry) {
+        entry.sequence += 1
+        let warning = AgentEventRecord(timestamp: clock(), event: .agentError(error))
+        broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, warning))
     }
 
     /// `true` if the record was appended to the log.
@@ -221,10 +288,10 @@ public actor SessionStore {
 
     /// Copies status and CLI ids into the metadata and writes it, if one of them changed. A received `sessionInfo`
     /// moves the pending id into `cliSessionId` (OPEN-2). `true` if nothing changed or the write succeeded.
-    private func persistMetadataIfChanged(_ entry: Entry, event: AgentEvent) -> Bool {
+    private func persistMetadataIfChanged(_ entry: Entry, movesPendingId: Bool) -> Bool {
         var updated = entry.metadata
         updated.update(from: entry.state, at: clock())
-        if case .sessionInfo(let info) = event, info.sessionId != nil {
+        if movesPendingId {
             updated.pendingCliSessionId = nil
         }
         guard updated.status != entry.metadata.status
@@ -249,5 +316,21 @@ public actor SessionStore {
             pendingRequests: entry.state.pendingRequests,
             usedFallbackShell: entry.usedFallbackShell
         )
+    }
+
+    /// Runs a call on the live process. Any error becomes `agent` with a message; the session state is unchanged.
+    private func forward(_ body: () async throws -> Void) async throws(SessionStoreError) {
+        do {
+            try await body()
+        } catch {
+            throw .agent(Self.agentMessage(for: error))
+        }
+    }
+
+    private static func agentMessage(for error: any Error) -> String {
+        if case ClaudeSessionError.requestNotPending = error {
+            return "The request is no longer pending."
+        }
+        return "Claude did not accept the command."
     }
 }

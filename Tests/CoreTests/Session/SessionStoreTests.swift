@@ -170,6 +170,174 @@ struct SessionStoreTests {
         #expect(transcript.contents.records.count == 3)
     }
 
+    /// Waits until a snapshot of `id` with `status` was published.
+    private func waitForStatus(_ fixture: Fixture, _ id: SessionID, _ status: SessionStatus) async throws {
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { update in
+                if case .snapshot(let snapshot) = update { return snapshot.id == id && snapshot.status == status }
+                return false
+            }
+        }
+    }
+
+    @Test("send right after create is accepted")
+    func sendAfterCreate() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        try await fixture.store.send("hi", to: id)
+
+        #expect(try #require(fixture.launcher.handles.first).prompts == ["hi"])
+    }
+
+    @Test("respond forwards allow")
+    func respondForwardsAllow() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+
+        try await fixture.store.respond(to: "p1", in: id, with: .allow)
+
+        #expect(fake.responses == [FakeAgentSession.Response(requestId: "p1", decision: .allow)])
+    }
+
+    @Test("respond to a request no longer pending gives a non-fatal agent error")
+    func respondNotPendingIsNonFatal() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+        fake.configure(respondError: ClaudeSessionError.requestNotPending("p1"))
+
+        var thrown: SessionStoreError?
+        do {
+            try await fixture.store.respond(to: "p1", in: id, with: .allow)
+        } catch {
+            thrown = error
+        }
+        guard case .agent = thrown else {
+            Issue.record("expected an agent error, got \(String(describing: thrown))")
+            return
+        }
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .needsYou(.permission))
+    }
+
+    @Test("send while running throws busy")
+    func sendWhileRunningIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.assistantText(AssistantText(text: "working")))
+        try await waitForStatus(fixture, id, .running)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.send("again", to: id)
+        }
+    }
+
+    @Test("send with a pending request throws busy")
+    func sendWithPendingIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.send("again", to: id)
+        }
+    }
+
+    @Test("send to a stopped session resumes first, with --resume of the CLI id")
+    func sendToStoppedResumes() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.send("again", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, resumeCliSessionId: "cli-1"))
+        #expect(fixture.launcher.handles.count == 2)
+        #expect(try #require(fixture.launcher.handles.last).prompts == ["again"])
+    }
+
+    @Test("send after a launch failure relaunches with the same pendingCliSessionId")
+    func sendAfterLaunchFailureRelaunches() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.failNextLaunch()
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let pending = try #require(try MetadataFile.read(id, in: fixture.directory).pendingCliSessionId)
+
+        try await fixture.store.send("retry", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, newCliSessionId: pending))
+        #expect(try #require(fixture.launcher.handles.first).prompts == ["retry"])
+    }
+
+    @Test("a never-prompted session relaunches with --session-id and the same UUID")
+    func neverPromptedRelaunchesWithSessionId() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let pending = try #require(try MetadataFile.read(id, in: fixture.directory).pendingCliSessionId)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.send("first words", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, newCliSessionId: pending))
+    }
+
+    @Test("a rejected resume id gives needsYou(crashed) with stderr logged and no retry")
+    func rejectedResumeIsCrashed() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+        try await fixture.store.send("again", to: id)
+        let second = try #require(fixture.launcher.handles.last)
+
+        second.emit(.stderr(StderrLine(text: "No conversation found with session ID cli-1")))
+        second.emit(.processExited(ProcessExit(termination: .exited(code: 1), stopRequested: false, stopStage: nil)))
+        try await waitForStatus(fixture, id, .needsYou(.crashed))
+
+        #expect(fixture.launcher.requests.count == 2)
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { $0.event.kind == "stderr" })
+    }
+
+    @Test("acknowledge persists the status")
+    func acknowledgePersists() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.sessionInfo(SessionInfo()))
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await waitForStatus(fixture, id, .needsYou(.turnEnded))
+
+        await fixture.store.acknowledge(id)
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .idle)
+    }
+
     @Test("rename persists the name")
     func renamePersists() async throws {
         let fixture = try makeFixture()

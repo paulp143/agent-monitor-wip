@@ -46,17 +46,18 @@ public final class RuleBook: Sendable {
 
     /// The verdict for a permission request. Without loaded rules or a confirmed blocklist, every request asks.
     public func evaluate(_ request: PermissionRequest, context: RuleContext) -> RuleVerdict {
-        snapshot.withLock { state -> RuleVerdict in
-            var rules: [AutoRule] = []
-            if state.enabled, case .loaded(let loaded) = state.rules {
-                rules = loaded
-            }
-            var blocklist: Blocklist?
-            if case .confirmed(let confirmed) = state.blocklist {
-                blocklist = confirmed
-            }
-            return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist)
+        // Only the snapshot is copied under the lock. The path resolution (realpath, lstat) runs outside it, so a
+        // hanging volume blocks this call and not the other users of the rule book.
+        let state = snapshot.withLock { $0 }
+        var rules: [AutoRule] = []
+        if state.enabled, case .loaded(let loaded) = state.rules {
+            rules = loaded
         }
+        var blocklist: Blocklist?
+        if case .confirmed(let confirmed) = state.blocklist {
+            blocklist = confirmed
+        }
+        return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist)
     }
 
     /// Saves a rule and makes it active. Refused if the rule is invalid, or if the rules file exists but cannot be read.

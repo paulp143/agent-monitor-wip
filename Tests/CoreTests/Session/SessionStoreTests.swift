@@ -1121,6 +1121,67 @@ struct SessionStoreTests {
         #expect(last.pendingRequests.map(\.id) == ["p1"])
     }
 
+    @Test("a hanging autoAllow cancelled by the timeout is never written later")
+    func cancelledAutoAllowIsNeverWrittenLater() async throws {
+        let fixture = try makeAutoFixture(autoAllowTimeout: .milliseconds(50)) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowHangs: true)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { autoRuleFailures($0, of: id) == 1 }
+        try await waitUntilCancelled(fake, count: 1)
+
+        #expect(fake.autoAllows.isEmpty)
+        #expect(!records(fixture.updates.snapshot, of: id).contains { entry in
+            if case .requestResolved = entry.record.event { return true }
+            return false
+        })
+    }
+
+    @Test("an auto-allow that completes after the timeout is recorded once, and a later answer is refused")
+    func lateAutoAllowIsRecordedOnce() async throws {
+        let fixture = try makeAutoFixture(autoAllowTimeout: .milliseconds(50)) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowHeld: true)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await waitUntilCancelled(fake, count: 1)
+        // The write is already on its way: the timeout must not hand the request back to the user.
+        fake.releaseHeldAutoAllow()
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { entry in
+                if case .requestResolved = entry.record.event { return true }
+                return false
+            }
+        }
+
+        let all = fixture.updates.snapshot
+        #expect(autoRuleFailures(all, of: id) == 0)
+        #expect(!snapshots(all, of: id).contains { $0.status == .needsYou(.permission) })
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        let resolutions = logged.compactMap { record -> RequestResolution? in
+            if case .requestResolved(let resolution) = record.event { return resolution }
+            return nil
+        }
+        #expect(resolutions.map(\.decidedBy) == [.autoRule])
+        #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
+        await #expect(throws: SessionStoreError.agent("The request is no longer pending.")) {
+            try await fixture.store.respond(to: "p1", in: id, with: .deny(message: "no"))
+        }
+    }
+
+    /// Polls until the fake saw `count` cancelled auto-allow calls. Bounded, so a missing cancellation fails the test.
+    private func waitUntilCancelled(_ fake: FakeAgentSession, count: Int) async throws {
+        for _ in 0..<400 where fake.autoAllowCancellations < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fake.autoAllowCancellations >= count)
+    }
+
     @Test("no rule applies without a confirmed blocklist")
     func noRuleWithoutConfirmedBlocklist() async throws {
         let fixture = try makeAutoFixture(confirmed: false) { [autoRule("r1", "Bash", "git status", $0)] }

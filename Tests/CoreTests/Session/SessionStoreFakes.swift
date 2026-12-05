@@ -28,6 +28,13 @@ final class FakeAgentSession: AgentSessionHandle {
         var respondError: (any Error)?
         var autoAllowError: (any Error)?
         var autoAllowHangs = false
+        /// The auto-allow is held: it waits for `releaseHeldAutoAllow()` and ignores cancellation, like a write that
+        /// already reached stdin.
+        var autoAllowHeld = false
+        var heldReleased = false
+        var heldWaiters: [CheckedContinuation<Void, Never>] = []
+        var autoAllowCalls = 0
+        var autoAllowCancellations = 0
         var exitOnStop = false
     }
 
@@ -41,15 +48,33 @@ final class FakeAgentSession: AgentSessionHandle {
     var autoAllows: [AutoAllow] { state.withLock { $0.autoAllows } }
     var interrupts: Int { state.withLock { $0.interrupts } }
     var stopCalls: Int { state.withLock { $0.stopCalls } }
+    /// Calls to `autoAllow`, whether or not they wrote.
+    var autoAllowCalls: Int { state.withLock { $0.autoAllowCalls } }
+    /// Calls to `autoAllow` that were cancelled while they waited (before any write).
+    var autoAllowCancellations: Int { state.withLock { $0.autoAllowCancellations } }
 
     func configure(sendError: (any Error)? = nil, respondError: (any Error)? = nil, exitOnStop: Bool = false,
-                   autoAllowError: (any Error)? = nil, autoAllowHangs: Bool = false) {
+                   autoAllowError: (any Error)? = nil, autoAllowHangs: Bool = false, autoAllowHeld: Bool = false) {
         state.withLock {
             $0.sendError = sendError
             $0.respondError = respondError
             $0.exitOnStop = exitOnStop
             $0.autoAllowError = autoAllowError
             $0.autoAllowHangs = autoAllowHangs
+            $0.autoAllowHeld = autoAllowHeld
+        }
+    }
+
+    /// Lets a held auto-allow write and complete.
+    func releaseHeldAutoAllow() {
+        let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.heldReleased = true
+            let waiters = state.heldWaiters
+            state.heldWaiters = []
+            return waiters
+        }
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 
@@ -85,26 +110,56 @@ final class FakeAgentSession: AgentSessionHandle {
 
     func respond(to requestId: String, with decision: UserDecision) async throws {
         let error = state.withLock { state -> (any Error)? in
+            // Like `ClaudeSession`: a request that was auto-allowed is no longer pending.
+            if state.autoAllows.contains(where: { $0.requestId == requestId }) {
+                return ClaudeSessionError.requestNotPending(requestId)
+            }
             state.responses.append(Response(requestId: requestId, decision: decision))
             return state.respondError
         }
         if let error { throw error }
     }
 
-    /// Like `ClaudeSession`, a successful auto-allow publishes `requestResolved` with `decidedBy: autoRule`.
+    /// Like `ClaudeSession`, a successful auto-allow publishes `requestResolved` with `decidedBy: autoRule`. A
+    /// cancelled call that hangs writes nothing: the write is recorded only when it happens.
     func autoAllow(_ requestId: String, rule: AutoRule) async throws {
-        let (error, hangs) = state.withLock { state -> ((any Error)?, Bool) in
-            state.autoAllows.append(AutoAllow(requestId: requestId, ruleId: rule.id))
-            return (state.autoAllowError, state.autoAllowHangs)
+        let (hangs, held) = state.withLock { state -> (Bool, Bool) in
+            state.autoAllowCalls += 1
+            return (state.autoAllowHangs, state.autoAllowHeld)
         }
-        if hangs {
-            // Cancellation ends the wait, as the store cancels an auto-allow that timed out.
-            try await Task.sleep(for: .seconds(60))
+        try await withTaskCancellationHandler {
+            if hangs {
+                // Cancellation ends the wait before the write.
+                try await Task.sleep(for: .seconds(60))
+            }
+            if held {
+                await waitForRelease()
+            }
+        } onCancel: {
+            state.withLock { $0.autoAllowCancellations += 1 }
+        }
+        let error = state.withLock { state -> (any Error)? in
+            state.autoAllows.append(AutoAllow(requestId: requestId, ruleId: rule.id))
+            return state.autoAllowError
         }
         if let error { throw error }
         broadcast.yield(.requestResolved(RequestResolution(
             requestId: requestId, outcome: .allowed, decidedBy: .autoRule, ruleId: rule.id, ruleSummary: rule.summary
         )))
+    }
+
+    /// Suspends until `releaseHeldAutoAllow()`; cancellation does not end the wait.
+    private func waitForRelease() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow = state.withLock { state -> Bool in
+                if state.heldReleased { return true }
+                state.heldWaiters.append(continuation)
+                return false
+            }
+            if resumeNow {
+                continuation.resume()
+            }
+        }
     }
 
     func interrupt() async throws {

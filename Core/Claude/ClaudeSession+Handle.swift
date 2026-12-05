@@ -17,10 +17,16 @@ extension ClaudeSession: AgentSessionHandle {
     }
 
     /// The D15 auto-allow: an allow with the original input, logged as `decidedBy: autoRule` with the rule id and its
-    /// summary. A question id throws `decisionDoesNotFit` and writes nothing.
+    /// summary. A question id throws `decisionDoesNotFit` and writes nothing. Cancelling the call while the write is
+    /// still queued means nothing is written and the call throws `cancelled`; a write already on its way is completed.
     public func autoAllow(_ requestId: String, rule: AutoRule) async throws {
-        try await respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .autoRule,
-                          ruleId: rule.id, ruleSummary: rule.summary)
+        let gate = WriteGate()
+        try await withTaskCancellationHandler {
+            try await respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .autoRule,
+                              ruleId: rule.id, ruleSummary: rule.summary, gate: gate)
+        } onCancel: {
+            gate.cancel()
+        }
     }
 
     /// Stops the process with the standard policy. `processExited` follows on the event stream.

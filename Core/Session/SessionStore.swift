@@ -433,12 +433,14 @@ public actor SessionStore {
     }
 
     /// Asks the process for the automatic allow. Success leaves the marker in place: the `requestResolved` that the
-    /// process publishes then clears it, so no needs-you appears in between. Failure or timeout returns the request to
-    /// the user, with a host notice that is published but not logged (D15).
+    /// process publishes then clears it, so no needs-you appears in between. Failure returns the request to the user,
+    /// with a host notice that is published but not logged (D15). A timeout cancels the attempt: a write that was
+    /// still queued is then never written, and a write already on its way is awaited, so the request is never open
+    /// while its write can still succeed.
     private func answerAutomatically(_ requestId: String, rule: AutoRule, id: SessionID, entry: Entry) async {
         let allowed: Bool
         if let handle = entry.handle {
-            allowed = await Self.completes(within: autoAllowTimeout) {
+            allowed = await Self.runAutoAllow(within: autoAllowTimeout) {
                 try await handle.autoAllow(requestId, rule: rule)
             }
         } else {
@@ -453,26 +455,29 @@ public actor SessionStore {
         publishWarning(.init(message: "The auto rule could not be applied.", code: HostNoticeCode.autoRuleFailed.rawValue), entry)
     }
 
-    /// Runs `body` and reports whether it finished without an error within `timeout`. A body still running after the
-    /// timeout is cancelled. Neither task is awaited, so a body that ignores cancellation cannot block the caller.
-    private static func completes(within timeout: Duration, _ body: @escaping @Sendable () async throws -> Void) async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let once = ResumeOnce(continuation)
-            let attempt = Task {
-                do {
-                    try await body()
-                    once.resume(returning: true)
-                } catch {
-                    once.resume(returning: false)
-                }
-            }
-            Task {
-                // Only a cancelled sleep ends early; this task is never cancelled.
-                try? await Task.sleep(for: timeout)
-                attempt.cancel()
-                once.resume(returning: false)
+    /// Runs `body` and reports whether it finished without an error. After `timeout` the attempt is cancelled. The
+    /// result is awaited: a cancelled body that did not write reports failure at once, and a write already in progress
+    /// reports its own outcome, so no request is handed back while its write may still succeed.
+    private static func runAutoAllow(within timeout: Duration, _ body: @escaping @Sendable () async throws -> Void) async -> Bool {
+        let attempt = Task {
+            do {
+                try await body()
+                return true
+            } catch {
+                return false
             }
         }
+        let timer = Task {
+            do {
+                try await Task.sleep(for: timeout)
+                attempt.cancel()
+            } catch {
+                // The attempt finished first and the timer was cancelled.
+            }
+        }
+        let allowed = await attempt.value
+        timer.cancel()
+        return allowed
     }
 
     private func pipelineEnded(id: SessionID, generation: Int) {

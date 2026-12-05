@@ -74,16 +74,18 @@ public struct Blocklist: Sendable, Hashable {
 
     /// Word matching for Bash. The command is split on spaces and tabs, quotes are removed, a leading `=` is removed,
     /// and every word is reduced to its basename. The pattern must match a prefix of the words from some word on.
+    /// Both sides are lowercased: APFS is case-insensitive, so `RM` runs rm.
     static func bashMatches(_ pattern: String, command: String) -> Bool {
-        let patternWords = pattern.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        let patternWords = pattern.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let words = commandWords(command)
         return (0...words.count).contains { start in
             wordsMatch(patternWords[...], words[start...])
         }
     }
 
+    /// The words of a command, lowercased and reduced to their basenames.
     static func commandWords(_ command: String) -> [String] {
-        command.split(whereSeparator: { $0 == " " || $0 == "\t" }).compactMap { raw -> String? in
+        command.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).compactMap { raw -> String? in
             var word = raw.filter { $0 != "'" && $0 != "\"" }
             if word.hasPrefix("=") {
                 word.removeFirst()

@@ -25,6 +25,12 @@ import Testing
         #expect(Blocklist.draft.match(bash("nice /bin/rm x"), relativePath: nil) != nil)
     }
 
+    /// APFS is case-insensitive, so `RM` and `/BIN/RM` run rm and must block like `rm`.
+    @Test func matchingIgnoresCase() {
+        #expect(Blocklist.draft.match(bash("nice RM x"), relativePath: nil) != nil)
+        #expect(Blocklist.draft.match(bash("/BIN/RM x"), relativePath: nil) != nil)
+    }
+
     @Test func gitWithOptionBeforePushMatchesGitStarPush() {
         #expect(Blocklist.draft.match(bash("git -C x push"), relativePath: nil) != nil)
         #expect(Blocklist.draft.match(bash("git status"), relativePath: nil) == nil)

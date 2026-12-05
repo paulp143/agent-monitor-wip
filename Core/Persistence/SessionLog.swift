@@ -10,23 +10,37 @@ public final class SessionLogWriter: Sendable {
     /// Writes `bytes` to `descriptor` and returns the number of bytes written, or `-errno` on failure.
     typealias RawWrite = @Sendable (_ descriptor: Int32, _ bytes: Data) -> Int
 
+    /// The size limit of one log file (Q2, S6): 100 MiB. Past it, nothing more is written.
+    public static let defaultLimit = 100 * 1024 * 1024
+    /// Room above `limit` that `appendLimitMarker` may use, once, so that the log records where it stops (S6).
+    static let markerReserve = 4096
+
     private struct State {
         /// Set after a failed or short write. Every later append is refused.
         var broken = false
         var closed = false
+        /// Bytes in the file: the size at open plus every successful write.
+        var size: Int
+        var markerWritten = false
     }
 
     private let descriptor: Int32
     private let rawWrite: RawWrite
-    private let state = Mutex(State())
+    private let limit: Int
+    private let state: Mutex<State>
 
     /// Opens or creates the log. Refuses a symlink, a non-regular file and a foreign owner.
     public convenience init(url: URL) throws(StorageError) {
-        try self.init(url: url, rawWrite: Self.systemWrite)
+        try self.init(url: url, limit: Self.defaultLimit, rawWrite: Self.systemWrite)
     }
 
     /// Internal seam for tests: `rawWrite` replaces `write(2)`.
-    init(url: URL, rawWrite: @escaping RawWrite) throws(StorageError) {
+    convenience init(url: URL, rawWrite: @escaping RawWrite) throws(StorageError) {
+        try self.init(url: url, limit: Self.defaultLimit, rawWrite: rawWrite)
+    }
+
+    /// Internal seam for tests: `limit` replaces `defaultLimit`.
+    init(url: URL, limit: Int, rawWrite: @escaping RawWrite) throws(StorageError) {
         let path = url.path(percentEncoded: false)
         let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
@@ -57,15 +71,30 @@ public final class SessionLogWriter: Sendable {
         }
         self.descriptor = descriptor
         self.rawWrite = rawWrite
+        self.limit = limit
+        self.state = Mutex(State(size: Int(info.st_size)))
     }
 
     deinit {
         close()
     }
 
-    /// Appends one record as one line. Exactly one `write(2)` call per record.
-    /// - Throws: `.encodingFailed`, `.shortWrite`, `.systemCallFailed` (also when the writer is closed or broken).
+    /// Appends one record as one line. Exactly one `write(2)` call per record. Nothing is written if the line would
+    /// make the file larger than the limit.
+    /// - Throws: `.encodingFailed`, `.shortWrite`, `.systemCallFailed` (also when the writer is closed or broken),
+    ///   `.logLimitReached` when the limit would be exceeded.
     public func append(_ record: AgentEventRecord) throws(StorageError) {
+        try write(record, reserve: 0)
+    }
+
+    /// Appends the record that says where the log stops. Like `append`, but the limit is raised by `markerReserve`,
+    /// and this works only once per writer.
+    /// - Throws: the errors of `append`.
+    public func appendLimitMarker(_ record: AgentEventRecord) throws(StorageError) {
+        try write(record, reserve: Self.markerReserve, marker: true)
+    }
+
+    private func write(_ record: AgentEventRecord, reserve: Int, marker: Bool = false) throws(StorageError) {
         let line: Data
         do {
             line = try EventLogCoding.encodeLine(record) + Data([0x0A])
@@ -75,8 +104,15 @@ public final class SessionLogWriter: Sendable {
         let outcome = state.withLock { state -> WriteOutcome in
             guard !state.closed else { return .closed }
             guard !state.broken else { return .broken }
+            if marker {
+                guard !state.markerWritten else { return .limitReached }
+                state.markerWritten = true
+            }
+            guard state.size + line.count <= limit + reserve else { return .limitReached }
             let written = rawWrite(descriptor, line)
-            if written != line.count {
+            if written == line.count {
+                state.size += written
+            } else {
                 state.broken = true
             }
             return .written(written)
@@ -86,6 +122,8 @@ public final class SessionLogWriter: Sendable {
             throw .systemCallFailed(call: "write", errno: EBADF)
         case .broken:
             throw .systemCallFailed(call: "write", errno: EIO)
+        case .limitReached:
+            throw .logLimitReached(limit: limit)
         case .written(let written) where written < 0:
             throw .systemCallFailed(call: "write", errno: Int32(-written))
         case .written(let written) where written != line.count:
@@ -96,7 +134,7 @@ public final class SessionLogWriter: Sendable {
     }
 
     private enum WriteOutcome {
-        case closed, broken, written(Int)
+        case closed, broken, limitReached, written(Int)
     }
 
     /// Closes the file. Later appends throw. Calling it twice does nothing.
@@ -111,7 +149,7 @@ public final class SessionLogWriter: Sendable {
         }
     }
 
-    private static func systemWrite(_ descriptor: Int32, _ bytes: Data) -> Int {
+    static func systemWrite(_ descriptor: Int32, _ bytes: Data) -> Int {
         bytes.withUnsafeBytes { buffer -> Int in
             let count = Darwin.write(descriptor, buffer.baseAddress, buffer.count)
             return count >= 0 ? count : -Int(errno)

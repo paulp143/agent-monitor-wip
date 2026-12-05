@@ -124,4 +124,78 @@ struct SessionLogTests {
         #expect(contents.records == [record(0)])
         #expect(contents.skippedLines == 3)
     }
+
+    /// The size of a file in bytes, read without following a symlink.
+    private func fileSize(_ url: URL) throws -> Int {
+        var info = stat()
+        try #require(lstat(url.path(percentEncoded: false), &info) == 0)
+        return Int(info.st_size)
+    }
+
+    @Test("append beyond the limit throws logLimitReached and writes nothing")
+    func appendBeyondLimitWritesNothing() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url, limit: 1024, rawWrite: SessionLogWriter.systemWrite)
+        defer { writer.close() }
+
+        var thrown: StorageError?
+        for index in 0..<100 {
+            do {
+                try writer.append(record(index))
+            } catch {
+                thrown = error
+                break
+            }
+        }
+        #expect(thrown == .logLimitReached(limit: 1024))
+        let sizeAtLimit = try fileSize(url)
+        #expect(sizeAtLimit <= 1024)
+
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.append(record(999))
+        }
+        #expect(try fileSize(url) == sizeAtLimit)
+    }
+
+    @Test("the limit counts an existing file's size at open")
+    func limitCountsExistingSize() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: Data(repeating: 0x20, count: 1000))
+        let writer = try SessionLogWriter(url: url, limit: 1024, rawWrite: SessionLogWriter.systemWrite)
+        defer { writer.close() }
+
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.append(record(0))
+        }
+    }
+
+    @Test("the limit marker uses the reserve once")
+    func limitMarkerUsesReserveOnce() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url, limit: 1024, rawWrite: SessionLogWriter.systemWrite)
+        defer { writer.close() }
+        for index in 0..<100 {
+            do {
+                try writer.append(record(index))
+            } catch {
+                break
+            }
+        }
+
+        try writer.appendLimitMarker(record(500))
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.appendLimitMarker(record(501))
+        }
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.append(record(502))
+        }
+        let contents = try SessionLogReader.read(url: url)
+        #expect(contents.records.last == record(500))
+    }
 }

@@ -87,3 +87,19 @@ Amendment 2026-12-04: an error stays visible when a later turn ends normally; it
 The app starts Claude with `--setting-sources user` and `--permission-mode default`. Project and local settings (`.claude/settings.json`, `.claude/settings.local.json`) are not loaded, so a repository cannot grant permissions, add hooks or inject environment variables.
 Reason: a repository can carry permission allow rules, `bypassPermissions`, hooks and env that Claude would apply without asking the app. That would bypass the approvals and the D7 blocklist.
 Open unknowns: whether the project CLAUDE.md is still loaded, and whether the user's own permission rules still apply. Both are to be checked with one real run, which is not yet done.
+
+## D14: No answer buttons in notifications (2026-12-05, refines D3 and Q4, supplements the S5 security rules)
+A notification has no allow or deny buttons. A click activates the app, brings the main window forward (reopens it if
+it was closed), selects the session, and scrolls to its first pending card. The user answers on the card in the window.
+Reasons:
+- The notification shows only the session name and the reason (Q4), not the command or path. An "Erlauben" button would
+  approve an input the user has not seen, which the S5 rule "every respond originates from a button on the card" forbids.
+- The blocklist (D7) does not exist before S7. A request that the blocklist would catch must always ask, and a banner is
+  the weakest form of asking.
+- Notification actions also work on the lock screen and hours later. The request may be superseded, and a session can
+  have several pending requests, so the target would be ambiguous.
+Conditions under which buttons may be added later (not in v1): the notification shows the tool name and the decisive
+input (this amends Q4); the S7 blocklist is in force and blocklisted requests never get buttons; exactly one request
+is pending in the session; the action carries session and request id and `respond` re-checks that the request is still
+pending; the action has `.authenticationRequired` and is never the default action; the resolution is logged with its
+origin; stale notifications are removed when the request resolves.

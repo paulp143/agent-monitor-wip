@@ -27,9 +27,14 @@ public final class RuleBook: Sendable {
         self.snapshot = Mutex(Self.load(root))
     }
 
+    /// Invalid rules are dropped on load, so they never match (S7 F6). Errors carry file names only.
     private static func load(_ root: URL) -> Snapshot {
-        Snapshot(rules: RuleFile.loadRules(in: root), blocklist: RuleFile.loadBlocklist(in: root),
-                 enabled: RuleFile.loadRulesEnabled(in: root))
+        var rules = RuleFile.loadRules(in: root)
+        if case .loaded(let loaded) = rules {
+            rules = .loaded(loaded.filter(isValid))
+        }
+        return Snapshot(rules: rules, blocklist: RuleFile.loadBlocklist(in: root),
+                        enabled: RuleFile.loadRulesEnabled(in: root))
     }
 
     /// Reads both files again. The session store calls it at the start of every session. The read happens under the

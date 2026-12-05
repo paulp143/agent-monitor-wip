@@ -59,12 +59,11 @@ public enum RuleFile {
     /// Replaces the rules file with `rules`. Refused with `unreadableFile` if the file exists but cannot be read, so a
     /// corrupt file is never overwritten.
     public static func saveRules(_ rules: [AutoRule], enabled: Bool = true, in root: URL) throws(StorageError) {
-        let path = root.appending(path: rulesFileName).path(percentEncoded: false)
         if case .unreadable = loadRules(in: root) {
-            throw .unreadableFile(path: path)
+            throw .unreadableFile(path: rulesFileName)
         }
         let bytes = try encode(RulesDocument(formatVersion: formatVersion, enabled: enabled, rules: rules))
-        try writeAtomically(bytes, to: path)
+        try writeAtomically(bytes, to: root.appending(path: rulesFileName).path(percentEncoded: false))
     }
 
     /// The rules switch. A missing or unreadable file counts as on: with no readable rules nothing applies anyway.
@@ -107,7 +106,6 @@ public enum RuleFile {
 
     /// Appends an entry the user added. Refused with `unreadableFile` if the file exists but cannot be read.
     public static func addBlocklistEntry(_ entry: BlocklistEntry, in root: URL) throws(StorageError) {
-        let path = root.appending(path: blocklistFileName).path(percentEncoded: false)
         guard let current = readBlocklistDocument(in: root) else {
             if case .missing = readFile(root.appending(path: blocklistFileName)) {
                 try writeBlocklist(BlocklistDocument(
@@ -115,7 +113,7 @@ public enum RuleFile {
                 ), in: root)
                 return
             }
-            throw .unreadableFile(path: path)
+            throw .unreadableFile(path: blocklistFileName)
         }
         try writeBlocklist(BlocklistDocument(
             formatVersion: formatVersion, draftVersion: current.draftVersion,

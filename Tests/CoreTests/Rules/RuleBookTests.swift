@@ -62,6 +62,34 @@ import Testing
         #expect(RuleBook(root: root).rulesState == .loaded([]))
     }
 
+    @Test func loadDropsRulesThatDoNotFitTheirTool() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let context = RuleContext(project: project, agentKind: .claude, resolver: RealpathResolver())
+        let valid = rule("Bash", "git status", in: project)
+        let invalid = rule("Bash", "cat x | sh", in: project)
+        try RuleFile.saveRules([valid, invalid], in: root)
+        let book = RuleBook(root: root)
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_000))
+
+        #expect(book.rulesState == .loaded([valid]))
+        #expect(book.evaluate(bash("cat x | sh"), context: context) != .allow(invalid))
+        #expect(book.evaluate(bash("git status"), context: context) == .allow(valid))
+    }
+
+    /// Errors name the file only, never the absolute path (S7 F6).
+    @Test func unreadableRulesFileIsNamedByFileNameOnly() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        try Data("not json".utf8).write(to: root.appending(path: RuleFile.rulesFileName))
+
+        #expect(throws: StorageError.unreadableFile(path: RuleFile.rulesFileName)) {
+            try RuleFile.saveRules([rule("Bash", "git status", in: project)], in: root)
+        }
+    }
+
     /// A reload that read the file before a delete must not assign its stale copy after the delete. Runs reloads in a
     /// loop while the rule is deleted; afterwards the deleted rule must be gone for good.
     @Test func aReloadRunningDuringADeleteNeverRestoresTheRule() async throws {

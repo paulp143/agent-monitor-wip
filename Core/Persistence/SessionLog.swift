@@ -162,16 +162,23 @@ public struct SessionLogContents: Sendable, Hashable {
     public var records: [AgentEventRecord]
     /// Undecodable lines and a torn last line (no newline). Empty lines are not counted.
     public var skippedLines: Int
+    /// True when only the end of the log was read (`maxBytes`). The cut line is dropped and not counted as skipped.
+    public var truncatedHead: Bool
 
-    public init(records: [AgentEventRecord], skippedLines: Int) {
+    public init(records: [AgentEventRecord], skippedLines: Int, truncatedHead: Bool = false) {
         self.records = records
         self.skippedLines = skippedLines
+        self.truncatedHead = truncatedHead
     }
 }
 
 public enum SessionLogReader {
-    /// Reads the whole log. Opened with `O_RDONLY|O_NOFOLLOW`. Undecodable or partial lines are counted, never fatal.
-    public static func read(url: URL) throws(StorageError) -> SessionLogContents {
+    /// The most bytes the chat loads from the end of a log (Q3, S6): 16 MiB.
+    public static let tailBytes = 16 * 1024 * 1024
+
+    /// Reads the log, or only its last `maxBytes`. Opened with `O_RDONLY|O_NOFOLLOW`. Undecodable or partial lines
+    /// are counted, never fatal. When the head is cut off, the line at the cut is dropped without being counted.
+    public static func read(url: URL, maxBytes: Int = Int.max) throws(StorageError) -> SessionLogContents {
         let path = url.path(percentEncoded: false)
         let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
@@ -182,7 +189,30 @@ public enum SessionLogReader {
             throw .systemCallFailed(call: "open", errno: code)
         }
         defer { Darwin.close(descriptor) }
-        let data = try readAll(descriptor)
+
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw .systemCallFailed(call: "fstat", errno: errno)
+        }
+        let size = Int(info.st_size)
+        var data: Data
+        var truncatedHead = false
+        if size > maxBytes {
+            // One byte before the cut tells whether the cut is at a line start.
+            let start = size - maxBytes
+            guard lseek(descriptor, off_t(start - 1), SEEK_SET) >= 0 else {
+                throw .systemCallFailed(call: "lseek", errno: errno)
+            }
+            let tail = try readAll(descriptor)
+            let atLineStart = tail.first == 0x0A
+            data = Data(tail.dropFirst())
+            if !atLineStart {
+                data = dropFirstLine(data)
+            }
+            truncatedHead = true
+        } else {
+            data = try readAll(descriptor)
+        }
 
         var records: [AgentEventRecord] = []
         var skipped = 0
@@ -197,7 +227,13 @@ public enum SessionLogReader {
             // A line without its newline is torn: the writer writes the newline in the same write(2).
             skipped += 1
         }
-        return SessionLogContents(records: records, skippedLines: skipped)
+        return SessionLogContents(records: records, skippedLines: skipped, truncatedHead: truncatedHead)
+    }
+
+    /// The bytes after the first newline. Without a newline nothing is left: the whole chunk is one cut line.
+    private static func dropFirstLine(_ data: Data) -> Data {
+        guard let newline = data.firstIndex(of: 0x0A) else { return Data() }
+        return Data(data[data.index(after: newline)...])
     }
 
     private static func decodeOrSkip(_ line: Data.SubSequence, skipped: inout Int) -> AgentEventRecord? {

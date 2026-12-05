@@ -198,4 +198,37 @@ struct SessionLogTests {
         let contents = try SessionLogReader.read(url: url)
         #expect(contents.records.last == record(500))
     }
+
+    @Test("read with maxBytes drops the partial first line without counting it")
+    func tailReadDropsPartialLine() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let lines = try (0..<5).map { try EventLogCoding.encodeLine(record($0)) + Data([0x0A]) }
+        FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: lines.reduce(Data(), +))
+        let lastLength = lines[4].count
+
+        let inside = try SessionLogReader.read(url: url, maxBytes: lastLength + 10)
+        #expect(inside.records == [record(4)])
+        #expect(inside.skippedLines == 0)
+        #expect(inside.truncatedHead)
+
+        let atBoundary = try SessionLogReader.read(url: url, maxBytes: lastLength)
+        #expect(atBoundary.records == [record(4)])
+        #expect(atBoundary.skippedLines == 0)
+        #expect(atBoundary.truncatedHead)
+    }
+
+    @Test("truncatedHead is false for a small file")
+    func smallFileIsNotTruncated() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url)
+        try writer.append(record(0))
+        writer.close()
+
+        #expect(try SessionLogReader.read(url: url).truncatedHead == false)
+        #expect(try SessionLogReader.read(url: url, maxBytes: 1_000_000).truncatedHead == false)
+    }
 }

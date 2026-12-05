@@ -276,7 +276,7 @@ public actor SessionStore {
     public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         do {
-            let contents = try SessionLogReader.read(url: directory.logURL(for: id))
+            let contents = try SessionLogReader.read(url: directory.logURL(for: id), maxBytes: SessionLogReader.tailBytes)
             return LoadedTranscript(contents: contents, sequence: entry.sequence)
         } catch {
             throw .storage(error)

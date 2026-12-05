@@ -141,4 +141,12 @@ struct TranscriptTests {
     func lifecycleNoticeCodeRawValues() {
         #expect(LifecycleNoticeCode.allCases.map(\.rawValue) == ["processStarted", "stopRequested", "processExited"])
     }
+
+    @Test("a resolution without its request is ignored")
+    func resolutionWithoutRequestIgnored() {
+        let resolution = RequestResolution(requestId: "p1", outcome: .allowed, decidedBy: .user)
+        let transcript = fold([.requestResolved(resolution)])
+
+        #expect(transcript.items.isEmpty)
+    }
 }

@@ -39,13 +39,20 @@ final class AppModel {
     /// A short message shown until the user dismisses it.
     var transientMessage: String?
 
+    /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
+    private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
+    private(set) var rulesState: RuleFile.RulesState = .missing
+
     @ObservationIgnored private let store: SessionStore?
+    @ObservationIgnored private let rules: RuleBook?
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var trigger = NotificationTrigger()
 
     init(environment: AppEnvironment) {
         let base = ProcessInfo.processInfo.environment
+        let ruleBook = RuleBook(root: environment.dataRoot)
+        self.rules = ruleBook
         do {
             let directory = try SessionDirectory.open(root: environment.dataRoot)
             let launcher = ClaudeLauncher(
@@ -54,7 +61,8 @@ final class AppModel {
                 account: UserAccount.current(),
                 configuredPath: environment.claudePath
             )
-            self.store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base))
+            self.store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base),
+                                      rules: ruleBook)
         } catch {
             self.store = nil
             self.storageError = Self.storageMessage(for: error)
@@ -78,6 +86,7 @@ final class AppModel {
             }
         }
         await notifier.refreshAuthorization()
+        refreshRuleState()
         do {
             for snapshot in try await store.restore() {
                 snapshots[snapshot.id] = snapshot
@@ -118,6 +127,49 @@ final class AppModel {
 
     func respond(_ decision: UserDecision, requestId: String, in id: SessionID) {
         perform { store in try await store.respond(to: requestId, in: id, with: decision) }
+    }
+
+    /// Saves an allow rule (S7). Nothing is allowed by this call; the card answers the request afterwards.
+    func saveRule(toolName: String, pattern: String?, scope: RuleScope) throws(UserFacingError) {
+        guard let rules else { throw UserFacingError(message: "Die Regeln sind nicht verfügbar.") }
+        let rule = AutoRule(id: UUID().uuidString.lowercased(), toolName: toolName, pattern: pattern,
+                            scope: scope, createdAt: Date())
+        do {
+            try rules.add(rule)
+        } catch {
+            refreshRuleState()
+            throw UserFacingError(message: "Die Regel konnte nicht gespeichert werden.")
+        }
+        refreshRuleState()
+    }
+
+    /// Deletes a rule. Matching requests ask again.
+    func deleteRule(_ id: String) {
+        guard let rules else { return }
+        do {
+            try rules.delete(ruleId: id)
+        } catch {
+            transientMessage = "Die Regel konnte nicht gelöscht werden."
+        }
+        refreshRuleState()
+    }
+
+    /// Confirms the blocklist draft (S7, D7). Rules apply afterwards.
+    func confirmBlocklist() throws(UserFacingError) {
+        guard let rules else { throw UserFacingError(message: "Die Sperrliste ist nicht verfügbar.") }
+        do {
+            try rules.confirmBlocklist()
+        } catch {
+            refreshRuleState()
+            throw UserFacingError(message: "Die Sperrliste konnte nicht bestätigt werden.")
+        }
+        refreshRuleState()
+    }
+
+    /// Copies the rule book's state into the observable properties.
+    func refreshRuleState() {
+        blocklistState = rules?.blocklistState ?? .unconfirmed
+        rulesState = rules?.rulesState ?? .missing
     }
 
     func interrupt(_ id: SessionID) {

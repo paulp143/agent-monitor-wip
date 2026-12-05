@@ -28,6 +28,8 @@ public actor SessionStore {
         var generation = 0
         /// True while a launch is awaited, so that two calls cannot start two processes.
         var launching = false
+        /// True once the log has reached its size limit. Records are still published, but not logged (S6).
+        var logFull = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -42,6 +44,8 @@ public actor SessionStore {
     private let clock: @Sendable () -> Date
     /// Opens the log of a session. Tests replace it with a writer whose appends fail.
     private let openLog: @Sendable (URL) throws(StorageError) -> SessionLogWriter
+    /// The size limit of a log, used by `restore()` to tell whether a log is already full (S6).
+    private let logLimit: Int
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
@@ -54,16 +58,20 @@ public actor SessionStore {
         self.redactor = redactor
         self.clock = now
         self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
+        self.logLimit = SessionLogWriter.defaultLimit
     }
 
-    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`.
+    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`. `logLimit` must be the limit that
+    /// `openLog` applies, because `restore()` uses it to tell whether a log is already full.
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
-         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter) {
+         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
+         logLimit: Int = SessionLogWriter.defaultLimit) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
         self.openLog = openLog
+        self.logLimit = logLimit
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -102,6 +110,7 @@ public actor SessionStore {
             }
             let state = SessionState.restored(status: metadata.status, cliSessionId: metadata.cliSessionId)
             let entry = Entry(metadata: metadata, state: state, log: nil)
+            entry.logFull = Self.logIsFull(at: directory.logURL(for: id), limit: logLimit)
             entries[id] = entry
             restored.append(snapshot(entry))
         }
@@ -366,7 +375,7 @@ public actor SessionStore {
     private func record(_ event: AgentEvent, in entry: Entry) {
         let id = entry.metadata.id
         let stamped = AgentEventRecord(timestamp: clock(), event: event)
-        let logged = append(stamped, to: entry)
+        let outcome = append(stamped, to: entry)
         entry.sequence += 1
         broadcast.yield(.record(id, sequence: entry.sequence, stamped))
         entry.state.apply(event)
@@ -380,13 +389,47 @@ public actor SessionStore {
             movesPendingId = false
         }
         let saved = persistMetadataIfChanged(entry, movesPendingId: movesPendingId)
+        // The first refused record starts the limit notice. Later ones are published without a notice.
+        let startsLimitNotice = outcome == .limitReached && !entry.logFull
+        if outcome == .limitReached {
+            entry.logFull = true
+        }
         broadcast.yield(.snapshot(snapshot(entry)))
 
-        if !logged {
+        switch outcome {
+        case .logged:
+            break
+        case .failed:
             publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
+        case .limitReached:
+            if startsLimitNotice {
+                publishLimitMarker(entry)
+            }
         }
         if !saved {
             publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+        }
+    }
+
+    /// Logs and publishes the marker that says where the log stops (S6). Like `publishWarning`, it changes no state
+    /// and writes no metadata. It uses the reserve above the limit, so it is logged at most once per log.
+    private func publishLimitMarker(_ entry: Entry) {
+        let marker = AgentEventRecord(timestamp: clock(), event: .hostNotice(AgentError(
+            message: "The session log reached its size limit.", code: HostNoticeCode.logLimitReached.rawValue
+        )))
+        var logged = false
+        if let log = entry.log {
+            do {
+                try log.appendLimitMarker(marker)
+                logged = true
+            } catch {
+                logged = false
+            }
+        }
+        entry.sequence += 1
+        broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, marker))
+        if !logged {
+            publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
         }
     }
 
@@ -397,15 +440,28 @@ public actor SessionStore {
         broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, warning))
     }
 
-    /// `true` if the record was appended to the log.
-    private func append(_ record: AgentEventRecord, to entry: Entry) -> Bool {
-        guard let log = entry.log else { return false }
+    private enum AppendOutcome: Equatable {
+        case logged, failed, limitReached
+    }
+
+    private func append(_ record: AgentEventRecord, to entry: Entry) -> AppendOutcome {
+        guard let log = entry.log else { return .failed }
         do {
             try log.append(record)
-            return true
+            return .logged
         } catch {
-            return false
+            if case .logLimitReached = error {
+                return .limitReached
+            }
+            return .failed
         }
+    }
+
+    /// True if the log file already holds `limit` bytes or more. A missing file is not full.
+    private static func logIsFull(at url: URL, limit: Int) -> Bool {
+        var info = stat()
+        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return false }
+        return Int(info.st_size) >= limit
     }
 
     /// Copies status and CLI ids into the metadata and writes it, if one of them changed. A received `sessionInfo`
@@ -437,7 +493,8 @@ public actor SessionStore {
             status: entry.state.status,
             pendingRequests: entry.state.pendingRequests,
             usedFallbackShell: entry.usedFallbackShell,
-            hasLiveProcess: entry.handle != nil || entry.launching
+            hasLiveProcess: entry.handle != nil || entry.launching,
+            logFull: entry.logFull
         )
     }
 

@@ -132,7 +132,9 @@ struct TranscriptTests {
 
     @Test("the host notice codes have stable raw values")
     func hostNoticeCodeRawValues() {
-        #expect(HostNoticeCode.allCases.map(\.rawValue) == ["host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed"])
+        #expect(HostNoticeCode.allCases.map(\.rawValue) == [
+            "host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed", "host.logLimitReached",
+        ])
     }
 
     @Test("the lifecycle notice codes have stable raw values")

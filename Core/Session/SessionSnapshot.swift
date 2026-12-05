@@ -9,14 +9,17 @@ public struct SessionSnapshot: Sendable, Hashable, Identifiable {
     /// True while a process of the session runs or is being started. Stored by `SessionStore`, not derived from
     /// `status`: a live process can report `needsYou(error)`, and a failed launch has no process.
     public var hasLiveProcess: Bool
+    /// True once the session log reached its size limit (S6). Records are still shown, but not saved any more.
+    public var logFull: Bool
 
     public init(metadata: SessionMetadata, status: SessionStatus, pendingRequests: [PendingRequest],
-                usedFallbackShell: Bool, hasLiveProcess: Bool) {
+                usedFallbackShell: Bool, hasLiveProcess: Bool, logFull: Bool = false) {
         self.metadata = metadata
         self.status = status
         self.pendingRequests = pendingRequests
         self.usedFallbackShell = usedFallbackShell
         self.hasLiveProcess = hasLiveProcess
+        self.logFull = logFull
     }
 
     public var id: SessionID { metadata.id }

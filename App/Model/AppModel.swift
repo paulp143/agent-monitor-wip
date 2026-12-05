@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var storageError: String?
     /// A short message shown until the user dismisses it.
     var transientMessage: String?
+    /// Session files the last start could not restore (`SessionStore.skippedOnRestore`), shown in the sidebar.
+    private(set) var skippedOnRestore = 0
 
     /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
     private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
@@ -93,6 +95,7 @@ final class AppModel {
                 snapshots[snapshot.id] = snapshot
             }
             rebuildGroups()
+            skippedOnRestore = await store.skippedOnRestore
         } catch {
             transientMessage = Self.message(for: error)
         }

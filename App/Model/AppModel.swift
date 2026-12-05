@@ -132,6 +132,18 @@ final class AppModel {
         perform { store in try await store.rename(id, to: name) }
     }
 
+    /// Deletes a stopped session and its files. A refusal or a failed removal shows a short message (S6 item 1).
+    func delete(_ id: SessionID) {
+        guard let store else { return }
+        Task {
+            do {
+                try await store.delete(id)
+            } catch {
+                transientMessage = "Die Session konnte nicht gelöscht werden."
+            }
+        }
+    }
+
     // MARK: - Updates
 
     private func apply(_ update: SessionUpdate) {
@@ -151,11 +163,13 @@ final class AppModel {
         case .removed(let id):
             snapshots[id] = nil
             feeds[id] = nil
+            trigger.forget(id)
             if selection == id {
                 selection = nil
             }
             rebuildGroups()
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
+            Task { await notifier.removeDelivered(for: id) }
         }
     }
 

@@ -7,6 +7,7 @@ struct SessionSidebar: View {
     @Binding var showingNewSession: Bool
     @State private var renaming: SessionSnapshot?
     @State private var newName = ""
+    @State private var deleting: SessionSnapshot?
 
     var body: some View {
         List(selection: $model.selection) {
@@ -26,6 +27,11 @@ struct SessionSidebar: View {
                                 if snapshot.hasLiveProcess && snapshot.status != .stopping {
                                     Button("Stoppen") { model.stop(snapshot.id) }
                                 }
+                                Button("Löschen…", role: .destructive) {
+                                    deleting = snapshot
+                                }
+                                .disabled(snapshot.hasLiveProcess)
+                                .help(snapshot.hasLiveProcess ? "Zuerst stoppen" : "")
                             }
                     }
                 }
@@ -38,6 +44,26 @@ struct SessionSidebar: View {
             } label: {
                 Label("Neue Session", systemImage: "plus")
             }
+        }
+        .confirmationDialog(
+            "Session „\(deleting?.metadata.name ?? "")“ löschen?",
+            isPresented: Binding(
+                get: { deleting != nil },
+                set: { if !$0 { deleting = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Löschen", role: .destructive) {
+                if let deleting {
+                    model.delete(deleting.id)
+                }
+                deleting = nil
+            }
+            Button("Abbrechen", role: .cancel) {
+                deleting = nil
+            }
+        } message: {
+            Text("Der Verlauf dieser Session wird aus agent-monitor-whip entfernt. Das kann nicht rückgängig gemacht werden. Claudes eigener Verlauf in ~/.claude bleibt erhalten.")
         }
         .alert("Umbenennen", isPresented: Binding(
             get: { renaming != nil },

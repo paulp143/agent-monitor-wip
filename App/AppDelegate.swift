@@ -40,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let id = SessionID(uuid: uuid)
         Task { @MainActor in
             NSApp.activate()
+            // A notification for a deleted session only brings the window forward.
+            guard model?.snapshots[id] != nil else { return }
             model?.selection = id
         }
     }

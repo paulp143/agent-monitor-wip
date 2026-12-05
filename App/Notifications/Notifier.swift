@@ -65,6 +65,16 @@ final class Notifier {
         }
     }
 
+    /// Removes the delivered notifications of a deleted session. They are matched by the `session` user info.
+    func removeDelivered(for id: SessionID) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let identifiers = delivered
+            .filter { $0.request.content.userInfo["session"] as? String == id.description }
+            .map { $0.request.identifier }
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     /// The Dock badge: the number of sessions that need the user. Kept current in both modes.
     func updateBadge(count: Int) {
         NSApp.dockTile.badgeLabel = count > 0 ? String(count) : nil

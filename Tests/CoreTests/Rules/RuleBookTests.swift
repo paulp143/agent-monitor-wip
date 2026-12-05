@@ -61,4 +61,29 @@ import Testing
         // A new book reads the same files.
         #expect(RuleBook(root: root).rulesState == .loaded([]))
     }
+
+    /// A reload that read the file before a delete must not assign its stale copy after the delete. Runs reloads in a
+    /// loop while the rule is deleted; afterwards the deleted rule must be gone for good.
+    @Test func aReloadRunningDuringADeleteNeverRestoresTheRule() async throws {
+        for _ in 0..<100 {
+            let root = try StorageTestSupport.makeScratchFolder()
+            defer { StorageTestSupport.remove(root) }
+            let project = Project(directory: root)
+            let book = RuleBook(root: root)
+            let saved = rule("Task", nil, in: project)
+            try book.add(saved)
+
+            let reloader = Task.detached {
+                while !Task.isCancelled {
+                    book.reload()
+                }
+            }
+            try book.delete(ruleId: saved.id)
+            reloader.cancel()
+            await reloader.value
+
+            #expect(book.rulesState == .loaded([]))
+            #expect(RuleBook(root: root).rulesState == .loaded([]))
+        }
+    }
 }

@@ -32,10 +32,11 @@ public final class RuleBook: Sendable {
                  enabled: RuleFile.loadRulesEnabled(in: root))
     }
 
-    /// Reads both files again. The session store calls it at the start of every session.
+    /// Reads both files again. The session store calls it at the start of every session. The read happens under the
+    /// lock, so a reload sees the full old state or the full new state, and a delete or switch cannot be undone by a
+    /// reload that read the file before it.
     public func reload() {
-        let loaded = Self.load(root)
-        snapshot.withLock { $0 = loaded }
+        snapshot.withLock { $0 = Self.load(root) }
     }
 
     public var rulesState: RuleFile.RulesState { snapshot.withLock { $0.rules } }

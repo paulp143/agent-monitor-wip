@@ -91,4 +91,23 @@ struct MetadataFileTests {
         let legacy = try JSONSerialization.data(withJSONObject: object ?? [:])
         #expect(try PersistenceCoding.makeDecoder().decode(SessionMetadata.self, from: legacy).pendingCliSessionId == nil)
     }
+
+    @Test("model round-trips and an absent key decodes nil")
+    func modelField() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        var metadata = makeMetadata(Project(directory: root))
+        metadata.model = "sonnet"
+        let encoded = try PersistenceCoding.makeEncoder().encode(metadata)
+        let decoded = try PersistenceCoding.makeDecoder().decode(SessionMetadata.self, from: encoded)
+        #expect(decoded.model == "sonnet")
+
+        // A file written before the field existed has no key at all.
+        let plain = makeMetadata(Project(directory: root))
+        var object = try JSONSerialization.jsonObject(with: PersistenceCoding.makeEncoder().encode(plain)) as? [String: Any]
+        #expect(object?["model"] == nil)
+        object?["formatVersion"] = 1
+        let legacy = try JSONSerialization.data(withJSONObject: object ?? [:])
+        #expect(try PersistenceCoding.makeDecoder().decode(SessionMetadata.self, from: legacy).model == nil)
+    }
 }

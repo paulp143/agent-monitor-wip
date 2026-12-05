@@ -33,7 +33,8 @@ public struct ClaudeLauncher: AgentLauncher {
             options: ClaudeLaunchOptions(
                 project: request.project,
                 sessionId: request.newCliSessionId,
-                resumeSessionId: request.resumeCliSessionId
+                resumeSessionId: request.resumeCliSessionId,
+                model: request.model?.rawValue
             ),
             environment: environment
         )

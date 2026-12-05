@@ -27,11 +27,15 @@ public struct LaunchRequest: Sendable, Hashable {
     public var project: Project
     public var newCliSessionId: String?
     public var resumeCliSessionId: String?
+    /// The model for `--model`; nil leaves the CLI default.
+    public var model: ClaudeModel?
 
-    public init(project: Project, newCliSessionId: String? = nil, resumeCliSessionId: String? = nil) {
+    public init(project: Project, newCliSessionId: String? = nil, resumeCliSessionId: String? = nil,
+                model: ClaudeModel? = nil) {
         self.project = project
         self.newCliSessionId = newCliSessionId
         self.resumeCliSessionId = resumeCliSessionId
+        self.model = model
     }
 }
 

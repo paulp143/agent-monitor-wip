@@ -64,4 +64,48 @@ struct ClaudeLauncherTests {
         let index = try #require(arguments.firstIndex(of: flag))
         return arguments[index + 1]
     }
+
+    /// The S5 argv for a new session, without `--model` (D13).
+    private let s5Arguments = [
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--setting-sources", "user",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--permission-prompts", "host",
+        "--permission-prompt-tool", "stdio",
+        "--permission-mode", "default",
+    ]
+
+    @Test("model nil gives exactly the S5 argv")
+    func modelNilIsS5Argv() {
+        let configuration = ClaudeLauncher.configuration(
+            for: LaunchRequest(project: project, newCliSessionId: "new-1"),
+            executablePath: "/bin/claude", environment: [:]
+        )
+
+        #expect(configuration.arguments == s5Arguments + ["--session-id", "new-1"])
+    }
+
+    @Test("model sonnet inserts --model sonnet before --session-id")
+    func modelInsertedBeforeSessionId() {
+        let configuration = ClaudeLauncher.configuration(
+            for: LaunchRequest(project: project, newCliSessionId: "new-1", model: .sonnet),
+            executablePath: "/bin/claude", environment: [:]
+        )
+
+        #expect(configuration.arguments == s5Arguments + ["--model", "sonnet", "--session-id", "new-1"])
+    }
+
+    @Test("a resumed request keeps --model")
+    func resumedRequestKeepsModel() {
+        let configuration = ClaudeLauncher.configuration(
+            for: LaunchRequest(project: project, resumeCliSessionId: "cli-2", model: .haiku),
+            executablePath: "/bin/claude", environment: [:]
+        )
+
+        #expect(configuration.arguments == s5Arguments + ["--model", "haiku", "--resume", "cli-2"])
+    }
 }

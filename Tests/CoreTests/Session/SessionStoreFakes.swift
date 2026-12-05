@@ -134,6 +134,26 @@ final class FakeLauncher: AgentLauncher {
     }
 }
 
+/// Holds every launch until `release()` is called, so a test can act while the store is launching.
+final class GatedLauncher: AgentLauncher {
+    let inner = FakeLauncher()
+    private let gate: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+
+    init() {
+        (gate, continuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func release() {
+        continuation.finish()
+    }
+
+    func launch(_ request: LaunchRequest) async throws -> LaunchedSession {
+        for await _ in gate {}
+        return try await inner.launch(request)
+    }
+}
+
 /// Holds the elements of one stream in a background task. Tests read the snapshot or wait for a condition.
 final class StreamCollector<Element: Sendable>: Sendable {
     private final class Store: Sendable {

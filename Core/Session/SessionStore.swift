@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Synchronization
 
 /// Error of a `SessionStore` call.
@@ -231,6 +232,34 @@ public actor SessionStore {
         entry.metadata = updated
         broadcast.yield(.snapshot(snapshot(entry)))
     }
+
+    /// Deletes a session and its files (D6). Refused with `busy` while a process runs or starts, and until the
+    /// pipeline of the last process has ended. The metadata is removed first: if that fails the session stays as it
+    /// was. A deleted session is not restored (D5). Failures of the log and tmp files are logged, not thrown.
+    public func delete(_ id: SessionID) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard entry.handle == nil, !entry.launching else { throw .busy(id) }
+        while let pipeline = entry.pipeline {
+            await pipeline.value
+            guard entries[id] === entry, entry.handle == nil, !entry.launching else { throw .busy(id) }
+        }
+        // No suspension point from here to the removal of the entry.
+        let failures: [StorageError]
+        do {
+            failures = try directory.removeFiles(for: id)
+        } catch {
+            throw .storage(error)
+        }
+        entry.log?.close()
+        entry.log = nil
+        for failure in failures {
+            Self.logger.error("Removing a session file failed: \(String(describing: failure), privacy: .public)")
+        }
+        entries[id] = nil
+        broadcast.yield(.removed(id))
+    }
+
+    private static let logger = Logger(subsystem: "agent-monitor-whip", category: "storage")
 
     /// The log of a session, read from disk, with the store's current sequence for it.
     public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {

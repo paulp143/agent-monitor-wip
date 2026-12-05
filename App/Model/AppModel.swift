@@ -148,6 +148,14 @@ final class AppModel {
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         case .record(let id, let sequence, let record):
             feeds[id]?.receive(record, sequence: sequence)
+        case .removed(let id):
+            snapshots[id] = nil
+            feeds[id] = nil
+            if selection == id {
+                selection = nil
+            }
+            rebuildGroups()
+            notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         }
     }
 

@@ -43,6 +43,8 @@ public struct SessionSnapshot: Sendable, Hashable, Identifiable {
 public enum SessionUpdate: Sendable, Hashable {
     case snapshot(SessionSnapshot)
     case record(SessionID, sequence: Int, AgentEventRecord)
+    /// The session was deleted (`SessionStore.delete`). Its files are gone and it is not restored.
+    case removed(SessionID)
 }
 
 /// The log of a session as read from disk, with the sequence of the store at that moment.

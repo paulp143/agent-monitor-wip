@@ -572,4 +572,145 @@ struct SessionStoreTests {
         let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
         #expect(!snapshot.hasLiveProcess)
     }
+
+    /// Stops the process of `id` and waits until the session reports `stopped`.
+    private func stopSession(_ fixture: Fixture, _ id: SessionID) async throws {
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.configure(exitOnStop: true)
+        await fixture.store.stop(id)
+        try await waitForStatus(fixture, id, .stopped)
+    }
+
+    @Test("delete removes both files and publishes removed")
+    func deleteRemovesFiles() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: "Gone")
+        try await stopSession(fixture, id)
+
+        try await fixture.store.delete(id)
+
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.logURL(for: id).path(percentEncoded: false)))
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { update in
+                if case .removed(let removed) = update { return removed == id }
+                return false
+            }
+        }
+        await #expect(throws: SessionStoreError.unknownSession(id)) {
+            _ = try await fixture.store.transcript(id)
+        }
+    }
+
+    @Test("delete while live throws busy")
+    func deleteWhileLiveIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.delete(id)
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete while launching throws busy")
+    func deleteWhileLaunchingIsBusy() async throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = GatedLauncher()
+        let store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: [:]))
+        let updates = StreamCollector<SessionUpdate>(store.updates())
+        defer { updates.cancel() }
+        let project = Project(directory: root)
+
+        let creating = Task { try await store.create(project: project, name: nil) }
+        try await updates.waitUntil { collected in
+            collected.contains { update in
+                if case .snapshot(let snapshot) = update { snapshot.hasLiveProcess } else { false }
+            }
+        }
+        let id = try #require(updates.snapshot.lazy.compactMap { update -> SessionID? in
+            if case .snapshot(let snapshot) = update { snapshot.id } else { nil }
+        }.first)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await store.delete(id)
+        }
+        launcher.release()
+        _ = try await creating.value
+        #expect(FileManager.default.fileExists(atPath: directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete waits for the pipeline to end")
+    func deleteWaitsForPipeline() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        // The process is gone, but its event stream is still open: the pipeline is still draining.
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        let deleting = Task { try await fixture.store.delete(id) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+
+        fake.finish()
+        try await deleting.value
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("a deleted id does not come back on restore")
+    func deletedIdDoesNotReturn() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await stopSession(fixture, id)
+        try await fixture.store.delete(id)
+
+        let later = SessionStore(
+            directory: fixture.directory, launcher: fixture.launcher, redactor: CredentialRedactor(environment: [:])
+        )
+        #expect(try await later.restore().isEmpty)
+    }
+
+    @Test("delete of an unknown id throws unknownSession")
+    func deleteUnknownThrows() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = SessionID()
+
+        await #expect(throws: SessionStoreError.unknownSession(id)) {
+            try await fixture.store.delete(id)
+        }
+    }
+
+    @Test("a failed metadata unlink keeps the session, and a later resume appends to its log")
+    func failedDeleteKeepsSession() async throws {
+        let fixture = try makeFixture()
+        let sessions = fixture.directory.sessionsURL.path(percentEncoded: false)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessions)
+            StorageTestSupport.remove(fixture.root)
+        }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await stopSession(fixture, id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: sessions)
+
+        await #expect(throws: SessionStoreError.self) {
+            try await fixture.store.delete(id)
+        }
+        _ = try await fixture.store.transcript(id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessions)
+
+        try await fixture.store.resume(id)
+        let second = try #require(fixture.launcher.handles.last)
+        second.emit(.assistantText(AssistantText(text: "back")))
+        try await fixture.updates.waitUntil { self.records($0, of: id).contains { if case .assistantText = $0.record.event { true } else { false } } }
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { if case .assistantText = $0.event { true } else { false } })
+    }
 }

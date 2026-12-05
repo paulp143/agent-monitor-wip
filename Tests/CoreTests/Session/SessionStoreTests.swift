@@ -798,6 +798,31 @@ struct SessionStoreTests {
         #expect(restored.first { $0.id == id }?.logFull == true)
     }
 
+    @Test("mixed sizes: records after a refused large one are published but not logged")
+    func mixedSizesAfterLimit() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        let texts = ["small 0", "small 1", "small 2", String(repeating: "L", count: 900), "small 3", "small 4", "small 5"]
+        for text in texts {
+            fake.emit(.assistantText(AssistantText(text: text)))
+        }
+        try await fixture.updates.waitUntil { self.records($0, of: id).count == texts.count + 1 }
+
+        #expect(records(fixture.updates.snapshot, of: id).map(\.sequence) == Array(1...(texts.count + 1)))
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
+        #expect(logged.last.map { isLimitMarker($0.event) } == true)
+        let loggedTexts = logged.compactMap { record -> String? in
+            if case .assistantText(let assistant) = record.event {
+                return assistant.text
+            }
+            return nil
+        }
+        #expect(loggedTexts == Array(texts.prefix(3)))
+    }
+
     @Test("a log that ends with the limit marker is full after restore, even far below the limit")
     func markerTailIsFullAfterRestore() async throws {
         let fixture = try makeLimitedFixture(limit: 1024)
@@ -839,6 +864,29 @@ struct SessionStoreTests {
         let logged = try SessionLogReader.read(url: logURL).records
         #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
         #expect(logged.last.map { isLimitMarker($0.event) } == true)
+    }
+
+    @Test("a restart with the log one byte under the limit, behind the marker, is full")
+    func markerBehindJustUnderLimitIsFull() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+        let sizeAfterMarker = try Data(contentsOf: fixture.directory.logURL(for: id)).count
+        // The size check alone says not full here: only the marker at the end of the log can make it full.
+        let limit = sizeAfterMarker + 1
+
+        let later = SessionStore(
+            directory: fixture.directory,
+            launcher: fixture.launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: limit, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: limit
+        )
+        let restored = try await later.restore()
+
+        #expect(restored.first { $0.id == id }?.logFull == true)
     }
 
     @Test("transcript after the limit returns the current sequence and the feed applies only newer records")

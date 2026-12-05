@@ -231,6 +231,39 @@ struct SessionLogTests {
         #expect(contents.skippedLines == 0)
     }
 
+    @Test("mixed record sizes: the first refusal stops every later record, marker last")
+    func mixedSizesStopAtFirstRefusal() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url, limit: 2048, rawWrite: SessionLogWriter.systemWrite)
+        defer { writer.close() }
+        let sizes = [40, 400, 30, 900, 20, 1500, 10, 30, 5]
+        let items = sizes.enumerated().map { message("\($0.offset)" + String(repeating: "m", count: $0.element)) }
+
+        var written: [Bool] = []
+        for item in items {
+            do {
+                try writer.append(item)
+                written.append(true)
+            } catch {
+                #expect(error == .logLimitReached(limit: 2048))
+                written.append(false)
+            }
+        }
+
+        let firstRefusal = try #require(written.firstIndex(of: false))
+        #expect(firstRefusal > 0)
+        #expect(written.dropFirst(firstRefusal).allSatisfy { $0 == false })
+        let sizeAtRefusal = try fileSize(url)
+        try writer.appendLimitMarker(record(500))
+
+        let contents = try SessionLogReader.read(url: url)
+        #expect(contents.records == Array(items.prefix(firstRefusal)) + [record(500)])
+        #expect(contents.skippedLines == 0)
+        #expect(try fileSize(url) > sizeAtRefusal)
+    }
+
     @Test("read with maxBytes drops the partial first line without counting it")
     func tailReadDropsPartialLine() throws {
         let folder = try StorageTestSupport.makeScratchFolder()

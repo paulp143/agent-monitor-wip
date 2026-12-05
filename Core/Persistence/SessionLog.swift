@@ -22,6 +22,9 @@ public final class SessionLogWriter: Sendable {
         /// Bytes in the file: the size at open plus every successful write.
         var size: Int
         var markerWritten = false
+        /// Set on the first record refused for the limit. Every later record except the marker is refused too, so
+        /// a small record cannot land after a refused large one and the marker stays the last record.
+        var full = false
     }
 
     private let descriptor: Int32
@@ -107,8 +110,13 @@ public final class SessionLogWriter: Sendable {
             if marker {
                 guard !state.markerWritten else { return .limitReached }
                 state.markerWritten = true
+            } else {
+                guard !state.full else { return .limitReached }
             }
-            guard state.size + line.count <= limit + reserve else { return .limitReached }
+            guard state.size + line.count <= limit + reserve else {
+                state.full = true
+                return .limitReached
+            }
             let written = rawWrite(descriptor, line)
             if written == line.count {
                 state.size += written

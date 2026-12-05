@@ -199,6 +199,38 @@ struct SessionLogTests {
         #expect(contents.records.last == record(500))
     }
 
+    /// A user message with the given text. Whole-second timestamp, so reads compare equal.
+    private func message(_ text: String) -> AgentEventRecord {
+        AgentEventRecord(
+            timestamp: Date(timeIntervalSince1970: 1_796_379_330),
+            event: .userMessage(UserMessage(text: text))
+        )
+    }
+
+    @Test("after a refused record a smaller record is refused too, and the marker stays last")
+    func refusalIsStickyForSmallerRecords() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url, limit: 1024, rawWrite: SessionLogWriter.systemWrite)
+        defer { writer.close() }
+        try writer.append(message("first"))
+
+        // Larger than the limit: refused, and this starts the limit state.
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.append(message(String(repeating: "x", count: 2000)))
+        }
+        // Small enough to fit below the limit, but the writer has already refused a record: refused too.
+        #expect(throws: StorageError.logLimitReached(limit: 1024)) {
+            try writer.append(message("small"))
+        }
+        try writer.appendLimitMarker(record(500))
+
+        let contents = try SessionLogReader.read(url: url)
+        #expect(contents.records == [message("first"), record(500)])
+        #expect(contents.skippedLines == 0)
+    }
+
     @Test("read with maxBytes drops the partial first line without counting it")
     func tailReadDropsPartialLine() throws {
         let folder = try StorageTestSupport.makeScratchFolder()

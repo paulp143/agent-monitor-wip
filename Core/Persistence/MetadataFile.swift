@@ -52,7 +52,7 @@ public enum MetadataFile {
     }
 
     /// Creates `path` exclusively with mode 0600, writes all of `bytes`, and syncs it.
-    private static func writeNew(_ bytes: Data, to path: String) throws(StorageError) {
+    static func writeNew(_ bytes: Data, to path: String) throws(StorageError) {
         let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw .systemCallFailed(call: "open", errno: errno)

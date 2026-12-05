@@ -179,6 +179,10 @@ final class AppModel {
         case .removed(let id):
             snapshots[id] = nil
             feeds[id] = nil
+            olderEntriesNotLoaded.remove(id)
+            if revealRequest == id {
+                revealRequest = nil
+            }
             trigger.forget(id)
             if selection == id {
                 selection = nil

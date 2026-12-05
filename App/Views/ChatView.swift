@@ -102,6 +102,11 @@ struct ChatView: View {
                 .onChange(of: transcript.items.count) { _, _ in
                     scrollToLatest(transcript, proxy: proxy)
                 }
+                // A notification click for the session already selected changes only the request, not the items.
+                .onChange(of: model.revealRequest) { _, request in
+                    guard request == snapshot.id else { return }
+                    scrollToLatest(transcript, proxy: proxy)
+                }
             }
         } else {
             ProgressView()

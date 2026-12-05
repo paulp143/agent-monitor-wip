@@ -46,4 +46,4 @@ if [[ $status -ne 0 ]]; then
     exit "$status"
 fi
 
-echo "BUILD OK ($CONFIGURATION) -> $ROOT/.build/DerivedData/Build/Products/$CONFIGURATION/AgentMonitorWhip.app"
+echo "BUILD OK ($CONFIGURATION) -> $ROOT/.build/DerivedData/Build/Products/$CONFIGURATION/Sylvr.app"

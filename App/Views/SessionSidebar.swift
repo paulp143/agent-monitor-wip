@@ -63,7 +63,7 @@ struct SessionSidebar: View {
                 deleting = nil
             }
         } message: {
-            Text("Der Verlauf dieser Session wird aus agent-monitor-whip entfernt. Das kann nicht rückgängig gemacht werden. Claudes eigener Verlauf in ~/.claude bleibt erhalten.")
+            Text("Der Verlauf dieser Session wird aus Sylvr entfernt. Das kann nicht rückgängig gemacht werden. Claudes eigener Verlauf in ~/.claude bleibt erhalten.")
         }
         .alert("Umbenennen", isPresented: Binding(
             get: { renaming != nil },

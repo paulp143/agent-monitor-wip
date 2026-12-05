@@ -2,7 +2,7 @@ import AgentMonitorCore
 import Foundation
 import Synchronization
 
-/// D11 smoke check: `AgentMonitorWhip --spawn-smoke` spawns `/bin/echo` through `ChildProcess`
+/// D11 smoke check: `Sylvr --spawn-smoke` spawns `/bin/echo` through `ChildProcess`
 /// from inside the signed (hardened runtime) app bundle, prints the result and exits before any UI appears.
 /// Used by `scripts/smoke-spawn.sh`; has no effect without the argument.
 enum SpawnSmoke {

@@ -2,7 +2,7 @@
 # D11 smoke check: builds the app, then checks a private copy of the signed bundle:
 # - the code signature carries the hardened runtime flag,
 # - Release carries no com.apple.security.get-task-allow,
-# - `AgentMonitorWhip --spawn-smoke` spawns /bin/echo through ChildProcess and exits before any UI appears.
+# - `Sylvr --spawn-smoke` spawns /bin/echo through ChildProcess and exits before any UI appears.
 # Environment: CONFIGURATION=Debug|Release (default Debug), AMW_LOCK_TIMEOUT_S (default 900).
 # Parallel-safe: the bundle is copied under the xcodebuild lock into its own run directory under .build/runs/.
 set -euo pipefail
@@ -17,8 +17,8 @@ CONFIGURATION="$CONFIGURATION" "$ROOT/scripts/build.sh" >/dev/null
 
 RUN_DIR="$(amw_new_run_dir "$ROOT" "smoke-$CONFIGURATION")"
 LOG="$RUN_DIR/smoke-$CONFIGURATION.log"
-BUILT_APP="$ROOT/.build/DerivedData/Build/Products/$CONFIGURATION/AgentMonitorWhip.app"
-APP="$RUN_DIR/AgentMonitorWhip.app"
+BUILT_APP="$ROOT/.build/DerivedData/Build/Products/$CONFIGURATION/Sylvr.app"
+APP="$RUN_DIR/Sylvr.app"
 
 fail() {
     echo "SMOKE FAILED ($CONFIGURATION): $1" >&2
@@ -62,7 +62,7 @@ fi
 
 status=0
 # Keep a possible coverage profile out of the working directory.
-output="$(cd "$RUN_DIR" && LLVM_PROFILE_FILE="$RUN_DIR/smoke-%p.profraw" "$APP/Contents/MacOS/AgentMonitorWhip" --spawn-smoke 2>&1)" || status=$?
+output="$(cd "$RUN_DIR" && LLVM_PROFILE_FILE="$RUN_DIR/smoke-%p.profraw" "$APP/Contents/MacOS/Sylvr" --spawn-smoke 2>&1)" || status=$?
 printf '%s\n' "$output" >>"$LOG"
 if [[ $status -ne 0 || "$output" != *"spawn-smoke ok: hello from child"* ]]; then
     printf '%s\n' "$output" | tail -n 20 >&2

@@ -1,0 +1,575 @@
+import Darwin
+import Foundation
+import Testing
+@testable import AgentMonitorCore
+
+@Suite("SessionStore", .timeLimit(.minutes(1)))
+struct SessionStoreTests {
+    private struct Fixture {
+        let root: URL
+        let directory: SessionDirectory
+        let launcher: FakeLauncher
+        let store: SessionStore
+        let updates: StreamCollector<SessionUpdate>
+        let project: Project
+    }
+
+    /// A store on a new scratch folder. The folder is removed by the caller with `StorageTestSupport.remove`.
+    private func makeFixture(environment: [String: String] = [:]) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        // A fixed whole-second clock: the log stores milliseconds, so equality after a reload needs exact values.
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: environment),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) }
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: Project(directory: root)
+        )
+    }
+
+    /// The updates of one session, in order.
+    private func records(_ updates: [SessionUpdate], of id: SessionID) -> [(sequence: Int, record: AgentEventRecord)] {
+        updates.compactMap { update in
+            if case .record(let recordId, let sequence, let record) = update, recordId == id {
+                return (sequence, record)
+            }
+            return nil
+        }
+    }
+
+    @Test("create writes metadata and launches with a fresh newCliSessionId")
+    func createWritesAndLaunches() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        let metadata = try MetadataFile.read(id, in: fixture.directory)
+        let pending = try #require(metadata.pendingCliSessionId)
+        #expect(UUID(uuidString: pending) != nil)
+        #expect(metadata.cliSessionId == nil)
+        #expect(metadata.status == .starting)
+        #expect(fixture.launcher.requests == [LaunchRequest(project: fixture.project, newCliSessionId: pending)])
+    }
+
+    @Test("each event is logged before its snapshot is published")
+    func logBeforeSnapshot() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.assistantText(AssistantText(text: "hello")))
+        try await fixture.updates.waitUntil { $0.contains { if case .record = $0 { true } else { false } } }
+
+        let updates = fixture.updates.snapshot
+        let index = try #require(updates.firstIndex { if case .record = $0 { true } else { false } })
+        #expect(index + 1 < updates.count)
+        guard case .snapshot = updates[index + 1] else {
+            Issue.record("a snapshot must follow each record")
+            return
+        }
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        for (_, record) in records(updates, of: id) {
+            #expect(logged.contains(record))
+        }
+    }
+
+    @Test("stderr is stored redacted")
+    func stderrRedacted() async throws {
+        let fixture = try makeFixture(environment: ["HTTPS_PROXY": "http://bob:pass-word@proxy.example:3128"])
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.stderr(StderrLine(text: "login http://bob:pass-word@proxy.example failed")))
+        try await fixture.updates.waitUntil { !self.records($0, of: id).isEmpty }
+
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.map(\.event) == [.stderr(StderrLine(text: "login http://<redacted>@proxy.example failed"))])
+    }
+
+    @Test("a launch failure gives needsYou(error)")
+    func launchFailureIsNeedsYou() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.failNextLaunch()
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .needsYou(.error))
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { $0.event.kind == "launchFailed" })
+    }
+
+    @Test("a launch failure that names a proxy URL with credentials is stored and published redacted")
+    func launchFailureRedacted() async throws {
+        let fixture = try makeFixture(environment: ["HTTPS_PROXY": "http://bob:pass-word@proxy.example:3128"])
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.failNextLaunch(with: FakeLauncher.DescribedLaunchError(
+            description: "proxy http://bob:pass-word@proxy.example:3128 refused the connection"
+        ))
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        let expected = AgentEvent.launchFailed(LaunchFailure(
+            message: "Claude could not be started: proxy http://<redacted>@proxy.example:3128 refused the connection"
+        ))
+        try await fixture.updates.waitUntil { !self.records($0, of: id).isEmpty }
+        #expect(records(fixture.updates.snapshot, of: id).map(\.record.event) == [expected])
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(logged.map(\.event) == [expected])
+    }
+
+    @Test("create throws storage when the session cannot be written, and launches nothing")
+    func createThrowsStorage() async throws {
+        let fixture = try makeFixture()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.directory.sessionsURL.path(percentEncoded: false))
+            StorageTestSupport.remove(fixture.root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: fixture.directory.sessionsURL.path(percentEncoded: false))
+
+        await #expect(throws: SessionStoreError.self) {
+            _ = try await fixture.store.create(project: fixture.project, name: nil)
+        }
+        #expect(fixture.launcher.requests.isEmpty)
+    }
+
+    @Test("a failed log append publishes host.logWriteFailed, keeps the session running, and still increases the sequence")
+    func logWriteFailureKeepsRunning() async throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        // Every write(2) fails with EIO, so each append is refused.
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, rawWrite: { _, _ in -Int(EIO) }) }
+        )
+        let updates = StreamCollector<SessionUpdate>(store.updates())
+        defer { updates.cancel() }
+        let project = Project(directory: root)
+        let id = try await store.create(project: project, name: nil)
+        let fake = try #require(launcher.handles.first)
+
+        fake.emit(.sessionInfo(SessionInfo()))
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await updates.waitUntil { collected in
+            collected.contains { update in
+                if case .snapshot(let snapshot) = update { snapshot.status == .needsYou(.turnEnded) } else { false }
+            }
+        }
+
+        let published = records(updates.snapshot, of: id)
+        let warnings = published.filter { $0.record.event.kind == "hostNotice" }
+        #expect(!warnings.isEmpty)
+        #expect(warnings.allSatisfy { warning in
+            if case .hostNotice(let error) = warning.record.event { error.code == "host.logWriteFailed" } else { false }
+        })
+        #expect(published.map { $0.sequence } == Array(1...published.count))
+        #expect(fake.stopCalls == 0)
+    }
+
+    @Test("subscribe happens before start")
+    func subscribeBeforeStart() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        _ = try await fixture.store.create(project: fixture.project, name: nil)
+
+        let fake = try #require(fixture.launcher.handles.first)
+        #expect(fake.subscribersAtStart == 1)
+    }
+
+    @Test("sessionInfo moves pendingCliSessionId to cliSessionId")
+    func sessionInfoMovesId() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.sessionInfo(SessionInfo(sessionId: "cli-9")))
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { update in
+                if case .snapshot(let snapshot) = update { return snapshot.metadata.cliSessionId == "cli-9" }
+                return false
+            }
+        }
+
+        let metadata = try MetadataFile.read(id, in: fixture.directory)
+        #expect(metadata.cliSessionId == "cli-9")
+        #expect(metadata.pendingCliSessionId == nil)
+    }
+
+    @Test("record sequences increase per session and transcript returns the current sequence")
+    func sequencesIncrease() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.userMessage(UserMessage(text: "one")))
+        fake.emit(.assistantText(AssistantText(text: "two")))
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await fixture.updates.waitUntil { self.records($0, of: id).count == 3 }
+
+        #expect(records(fixture.updates.snapshot, of: id).map(\.sequence) == [1, 2, 3])
+        let transcript = try await fixture.store.transcript(id)
+        #expect(transcript.sequence == 3)
+        #expect(transcript.contents.records.count == 3)
+    }
+
+    /// Waits until a snapshot of `id` with `status` was published.
+    private func waitForStatus(_ fixture: Fixture, _ id: SessionID, _ status: SessionStatus) async throws {
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { update in
+                if case .snapshot(let snapshot) = update { return snapshot.id == id && snapshot.status == status }
+                return false
+            }
+        }
+    }
+
+    @Test("send right after create is accepted")
+    func sendAfterCreate() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        try await fixture.store.send("hi", to: id)
+
+        #expect(try #require(fixture.launcher.handles.first).prompts == ["hi"])
+    }
+
+    @Test("respond forwards allow")
+    func respondForwardsAllow() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+
+        try await fixture.store.respond(to: "p1", in: id, with: .allow)
+
+        #expect(fake.responses == [FakeAgentSession.Response(requestId: "p1", decision: .allow)])
+    }
+
+    @Test("respond to a request no longer pending gives a non-fatal agent error")
+    func respondNotPendingIsNonFatal() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+        fake.configure(respondError: ClaudeSessionError.requestNotPending("p1"))
+
+        var thrown: SessionStoreError?
+        do {
+            try await fixture.store.respond(to: "p1", in: id, with: .allow)
+        } catch {
+            thrown = error
+        }
+        guard case .agent = thrown else {
+            Issue.record("expected an agent error, got \(String(describing: thrown))")
+            return
+        }
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .needsYou(.permission))
+    }
+
+    @Test("send while running throws busy")
+    func sendWhileRunningIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.assistantText(AssistantText(text: "working")))
+        try await waitForStatus(fixture, id, .running)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.send("again", to: id)
+        }
+    }
+
+    @Test("send with a pending request throws busy")
+    func sendWithPendingIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t1", input: .object([:]))))
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.send("again", to: id)
+        }
+    }
+
+    @Test("send to a stopped session resumes first, with --resume of the CLI id")
+    func sendToStoppedResumes() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.send("again", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, resumeCliSessionId: "cli-1"))
+        #expect(fixture.launcher.handles.count == 2)
+        #expect(try #require(fixture.launcher.handles.last).prompts == ["again"])
+    }
+
+    @Test("send after a launch failure relaunches with the same pendingCliSessionId")
+    func sendAfterLaunchFailureRelaunches() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.failNextLaunch()
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let pending = try #require(try MetadataFile.read(id, in: fixture.directory).pendingCliSessionId)
+
+        try await fixture.store.send("retry", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, newCliSessionId: pending))
+        #expect(try #require(fixture.launcher.handles.first).prompts == ["retry"])
+    }
+
+    @Test("a never-prompted session relaunches with --session-id and the same UUID")
+    func neverPromptedRelaunchesWithSessionId() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let pending = try #require(try MetadataFile.read(id, in: fixture.directory).pendingCliSessionId)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.send("first words", to: id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, newCliSessionId: pending))
+    }
+
+    @Test("a rejected resume id gives needsYou(crashed) with stderr logged and no retry")
+    func rejectedResumeIsCrashed() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+        try await fixture.store.send("again", to: id)
+        let second = try #require(fixture.launcher.handles.last)
+
+        second.emit(.stderr(StderrLine(text: "No conversation found with session ID cli-1")))
+        second.emit(.processExited(ProcessExit(termination: .exited(code: 1), stopRequested: false, stopStage: nil)))
+        try await waitForStatus(fixture, id, .needsYou(.crashed))
+
+        #expect(fixture.launcher.requests.count == 2)
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { $0.event.kind == "stderr" })
+    }
+
+    @Test("acknowledge persists the status")
+    func acknowledgePersists() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.sessionInfo(SessionInfo()))
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await waitForStatus(fixture, id, .needsYou(.turnEnded))
+
+        await fixture.store.acknowledge(id)
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .idle)
+    }
+
+    /// Writes a metadata file for a session that an earlier app run left behind.
+    private func writeLeftover(_ fixture: Fixture, status: SessionStatus, cliSessionId: String? = nil,
+                               pendingCliSessionId: String? = nil) throws -> SessionID {
+        let metadata = SessionMetadata(
+            project: fixture.project, agentKind: .claude, cliSessionId: cliSessionId,
+            pendingCliSessionId: pendingCliSessionId, status: status,
+            createdAt: Date(timeIntervalSince1970: 1_796_379_330)
+        )
+        try MetadataFile.write(metadata, in: fixture.directory)
+        return metadata.id
+    }
+
+    @Test("restore maps running to stopped and keeps crashed")
+    func restoreMapsStatuses() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let running = try writeLeftover(fixture, status: .running, cliSessionId: "cli-r")
+        let crashed = try writeLeftover(fixture, status: .needsYou(.crashed), cliSessionId: "cli-c")
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(Dictionary(uniqueKeysWithValues: snapshots.map { ($0.id, $0.status) }) == [
+            running: .stopped,
+            crashed: .needsYou(.crashed),
+        ])
+        #expect(fixture.launcher.requests.isEmpty)
+    }
+
+    @Test("restore skips a metadata file whose id differs from its name")
+    func restoreSkipsMismatchedId() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let original = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let other = SessionID()
+        try FileManager.default.copyItem(
+            at: fixture.directory.metadataURL(for: original), to: fixture.directory.metadataURL(for: other)
+        )
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [original])
+    }
+
+    @Test("an orphan log without metadata does not block restore")
+    func orphanLogDoesNotBlockRestore() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let kept = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let orphan = SessionID()
+        #expect(FileManager.default.createFile(atPath: fixture.directory.logURL(for: orphan).path(percentEncoded: false), contents: Data()))
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [kept])
+        #expect(await fixture.store.skippedOnRestore == 1)
+    }
+
+    @Test("an undecodable metadata file does not block the others")
+    func undecodableMetadataDoesNotBlock() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let kept = try writeLeftover(fixture, status: .stopped, cliSessionId: "cli-1")
+        let broken = SessionID()
+        try Data("{ not json".utf8).write(to: fixture.directory.metadataURL(for: broken))
+
+        let snapshots = try await fixture.store.restore()
+
+        #expect(snapshots.map(\.id) == [kept])
+        #expect(await fixture.store.skippedOnRestore == 1)
+    }
+
+    @Test("resume without any cli id throws notResumable")
+    func resumeWithoutIdIsNotResumable() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try writeLeftover(fixture, status: .stopped)
+        _ = try await fixture.store.restore()
+
+        await #expect(throws: SessionStoreError.notResumable(id)) {
+            try await fixture.store.resume(id)
+        }
+    }
+
+    @Test("stopAll ends all sessions stopped")
+    func stopAllStopsEverything() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let first = try await fixture.store.create(project: fixture.project, name: "one")
+        let second = try await fixture.store.create(project: fixture.project, name: "two")
+        for handle in fixture.launcher.handles {
+            handle.configure(exitOnStop: true)
+        }
+
+        await fixture.store.stopAll(timeout: .seconds(10))
+
+        #expect(try MetadataFile.read(first, in: fixture.directory).status == .stopped)
+        #expect(try MetadataFile.read(second, in: fixture.directory).status == .stopped)
+    }
+
+    @Test("stopAll returns only after processExited and metadata are persisted")
+    func stopAllWaitsForPersistence() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(exitOnStop: true)
+
+        await fixture.store.stopAll(timeout: .seconds(10))
+
+        #expect(fake.stopCalls == 1)
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { $0.event.kind == "processExited" })
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .stopped)
+    }
+
+    @Test("stopAll returns after the timeout")
+    func stopAllTimesOut() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        _ = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        await fixture.store.stopAll(timeout: .milliseconds(200))
+
+        #expect(fake.stopCalls == 1)
+    }
+
+    @Test("rename persists the name")
+    func renamePersists() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: "Old")
+
+        try await fixture.store.rename(id, to: "Renamed")
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).name == "Renamed")
+    }
+
+    /// The last snapshot published for a session.
+    private func latestSnapshot(_ updates: [SessionUpdate], of id: SessionID) -> SessionSnapshot? {
+        for update in updates.reversed() {
+            if case .snapshot(let snapshot) = update, snapshot.id == id {
+                return snapshot
+            }
+        }
+        return nil
+    }
+
+    @Test("a live process that reports an error is still live")
+    func liveProcessWithErrorIsLive() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.agentError(AgentError(message: "model failed")))
+        try await fixture.updates.waitUntil { self.latestSnapshot($0, of: id)?.status == .needsYou(.error) }
+
+        let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
+        #expect(snapshot.status == .needsYou(.error))
+        #expect(snapshot.hasLiveProcess)
+    }
+
+    @Test("a session without a process after the process exited is not live")
+    func exitedProcessIsNotLive() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(.agentError(AgentError(message: "model failed")))
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: .closeStdin)))
+        try await fixture.updates.waitUntil { self.latestSnapshot($0, of: id)?.hasLiveProcess == false }
+
+        let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
+        #expect(!snapshot.hasLiveProcess)
+    }
+}

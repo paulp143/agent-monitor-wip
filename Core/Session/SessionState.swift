@@ -152,7 +152,8 @@ public struct SessionState: Sendable, Hashable {
             } else if attention != .error {
                 attention = .turnEnded
             }
-        case .agentError:
+        case .agentError, .hostNotice:
+            // A hostNotice reaches apply only from ClaudeSession; the store's own warnings bypass the reducer.
             guard phase != .notRunning else { return }
             attention = .error
         default:

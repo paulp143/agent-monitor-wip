@@ -1,0 +1,189 @@
+import Darwin
+import Foundation
+import Synchronization
+
+/// Appends records to one session log (D6). The file is opened with `O_APPEND|O_NOFOLLOW|O_CLOEXEC`, mode 0600.
+///
+/// Each record is one `write(2)` of its line and a newline. A short write throws `.shortWrite`, and the writer then
+/// refuses further appends: the torn line is skipped by the reader. Records are never rewritten.
+public final class SessionLogWriter: Sendable {
+    /// Writes `bytes` to `descriptor` and returns the number of bytes written, or `-errno` on failure.
+    typealias RawWrite = @Sendable (_ descriptor: Int32, _ bytes: Data) -> Int
+
+    private struct State {
+        /// Set after a failed or short write. Every later append is refused.
+        var broken = false
+        var closed = false
+    }
+
+    private let descriptor: Int32
+    private let rawWrite: RawWrite
+    private let state = Mutex(State())
+
+    /// Opens or creates the log. Refuses a symlink, a non-regular file and a foreign owner.
+    public convenience init(url: URL) throws(StorageError) {
+        try self.init(url: url, rawWrite: Self.systemWrite)
+    }
+
+    /// Internal seam for tests: `rawWrite` replaces `write(2)`.
+    init(url: URL, rawWrite: @escaping RawWrite) throws(StorageError) {
+        let path = url.path(percentEncoded: false)
+        let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            let code = errno
+            if code == ELOOP {
+                throw .symlinkRefused(path: path)
+            }
+            throw .systemCallFailed(call: "open", errno: code)
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            let code = errno
+            Darwin.close(descriptor)
+            throw .systemCallFailed(call: "fstat", errno: code)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else {
+            Darwin.close(descriptor)
+            throw .invalidFileName(url.lastPathComponent)
+        }
+        guard info.st_uid == geteuid() else {
+            Darwin.close(descriptor)
+            throw .foreignOwner(path: path)
+        }
+        if info.st_mode & 0o777 != 0o600, fchmod(descriptor, 0o600) != 0 {
+            let code = errno
+            Darwin.close(descriptor)
+            throw .systemCallFailed(call: "fchmod", errno: code)
+        }
+        self.descriptor = descriptor
+        self.rawWrite = rawWrite
+    }
+
+    deinit {
+        close()
+    }
+
+    /// Appends one record as one line. Exactly one `write(2)` call per record.
+    /// - Throws: `.encodingFailed`, `.shortWrite`, `.systemCallFailed` (also when the writer is closed or broken).
+    public func append(_ record: AgentEventRecord) throws(StorageError) {
+        let line: Data
+        do {
+            line = try EventLogCoding.encodeLine(record) + Data([0x0A])
+        } catch {
+            throw .encodingFailed
+        }
+        let outcome = state.withLock { state -> WriteOutcome in
+            guard !state.closed else { return .closed }
+            guard !state.broken else { return .broken }
+            let written = rawWrite(descriptor, line)
+            if written != line.count {
+                state.broken = true
+            }
+            return .written(written)
+        }
+        switch outcome {
+        case .closed:
+            throw .systemCallFailed(call: "write", errno: EBADF)
+        case .broken:
+            throw .systemCallFailed(call: "write", errno: EIO)
+        case .written(let written) where written < 0:
+            throw .systemCallFailed(call: "write", errno: Int32(-written))
+        case .written(let written) where written != line.count:
+            throw .shortWrite(expected: line.count, written: written)
+        case .written:
+            return
+        }
+    }
+
+    private enum WriteOutcome {
+        case closed, broken, written(Int)
+    }
+
+    /// Closes the file. Later appends throw. Calling it twice does nothing.
+    public func close() {
+        let shouldClose = state.withLock { state -> Bool in
+            guard !state.closed else { return false }
+            state.closed = true
+            return true
+        }
+        if shouldClose {
+            Darwin.close(descriptor)
+        }
+    }
+
+    private static func systemWrite(_ descriptor: Int32, _ bytes: Data) -> Int {
+        bytes.withUnsafeBytes { buffer -> Int in
+            let count = Darwin.write(descriptor, buffer.baseAddress, buffer.count)
+            return count >= 0 ? count : -Int(errno)
+        }
+    }
+}
+
+/// The records of a session log and the number of lines that could not be decoded.
+public struct SessionLogContents: Sendable, Hashable {
+    public var records: [AgentEventRecord]
+    /// Undecodable lines and a torn last line (no newline). Empty lines are not counted.
+    public var skippedLines: Int
+
+    public init(records: [AgentEventRecord], skippedLines: Int) {
+        self.records = records
+        self.skippedLines = skippedLines
+    }
+}
+
+public enum SessionLogReader {
+    /// Reads the whole log. Opened with `O_RDONLY|O_NOFOLLOW`. Undecodable or partial lines are counted, never fatal.
+    public static func read(url: URL) throws(StorageError) -> SessionLogContents {
+        let path = url.path(percentEncoded: false)
+        let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let code = errno
+            if code == ELOOP {
+                throw .symlinkRefused(path: path)
+            }
+            throw .systemCallFailed(call: "open", errno: code)
+        }
+        defer { Darwin.close(descriptor) }
+        let data = try readAll(descriptor)
+
+        var records: [AgentEventRecord] = []
+        var skipped = 0
+        var lineStart = data.startIndex
+        for index in data.indices where data[index] == 0x0A {
+            if let record = decodeOrSkip(data[lineStart..<index], skipped: &skipped) {
+                records.append(record)
+            }
+            lineStart = data.index(after: index)
+        }
+        if lineStart < data.endIndex {
+            // A line without its newline is torn: the writer writes the newline in the same write(2).
+            skipped += 1
+        }
+        return SessionLogContents(records: records, skippedLines: skipped)
+    }
+
+    private static func decodeOrSkip(_ line: Data.SubSequence, skipped: inout Int) -> AgentEventRecord? {
+        guard !line.isEmpty else { return nil }
+        do {
+            return try EventLogCoding.decodeLine(Data(line))
+        } catch {
+            skipped += 1
+            return nil
+        }
+    }
+
+    /// Reads a descriptor to its end. Shared with `MetadataFile`.
+    static func readAll(_ descriptor: Int32) throws(StorageError) -> Data {
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let count = chunk.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw .systemCallFailed(call: "read", errno: errno)
+            }
+            if count == 0 { return data }
+            data.append(contentsOf: chunk[0..<count])
+        }
+    }
+}

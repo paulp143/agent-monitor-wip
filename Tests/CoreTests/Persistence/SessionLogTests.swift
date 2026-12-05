@@ -1,0 +1,127 @@
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+@testable import AgentMonitorCore
+
+@Suite("SessionLog")
+struct SessionLogTests {
+    private func record(_ index: Int) -> AgentEventRecord {
+        // Whole seconds, so the ISO 8601 round trip is exact (fractions of a Double are not).
+        AgentEventRecord(
+            timestamp: Date(timeIntervalSince1970: 1_796_379_330 + Double(index)),
+            event: index.isMultiple(of: 2)
+                ? .userMessage(UserMessage(text: "prompt \(index)"))
+                : .agentError(AgentError(message: "error \(index)", code: "test.code"))
+        )
+    }
+
+    /// Records every `write` call of a writer under test and answers with a fixed count.
+    private final class WriteCalls: Sendable {
+        let calls = Mutex<[Data]>([])
+    }
+
+    @Test("a new log has mode 0600")
+    func newLogMode() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+
+        let writer = try SessionLogWriter(url: url)
+        writer.close()
+
+        #expect(try StorageTestSupport.permissions(of: url.path(percentEncoded: false)) == 0o600)
+    }
+
+    @Test("a symlinked log path is refused")
+    func symlinkedLogRefused() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let target = folder.appending(path: "target.jsonl")
+        FileManager.default.createFile(atPath: target.path(percentEncoded: false), contents: Data())
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+
+        #expect(throws: StorageError.self) {
+            _ = try SessionLogWriter(url: url)
+        }
+    }
+
+    @Test("each append calls write once with one full line")
+    func oneWritePerRecord() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let calls = WriteCalls()
+        let writer = try SessionLogWriter(url: folder.appending(path: "\(SessionID()).jsonl")) { descriptor, bytes in
+            calls.calls.withLock { $0.append(bytes) }
+            return bytes.count
+        }
+        defer { writer.close() }
+
+        try writer.append(record(0))
+        try writer.append(record(1))
+
+        let written = calls.calls.withLock { $0 }
+        #expect(written.count == 2)
+        for (index, bytes) in written.enumerated() {
+            #expect(bytes == (try EventLogCoding.encodeLine(record(index))) + Data([0x0A]))
+        }
+    }
+
+    @Test("a short write throws and blocks further appends")
+    func shortWriteBlocks() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let calls = WriteCalls()
+        let writer = try SessionLogWriter(url: folder.appending(path: "\(SessionID()).jsonl")) { _, bytes in
+            calls.calls.withLock { $0.append(bytes) }
+            return bytes.count - 3
+        }
+        defer { writer.close() }
+
+        let expected = try EventLogCoding.encodeLine(record(0)).count + 1
+        #expect(throws: StorageError.shortWrite(expected: expected, written: expected - 3)) {
+            try writer.append(record(0))
+        }
+        #expect(throws: StorageError.self) {
+            try writer.append(record(1))
+        }
+        #expect(calls.calls.withLock { $0.count } == 1)
+    }
+
+    @Test("N appends read back equal")
+    func appendsReadBack() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let writer = try SessionLogWriter(url: url)
+        let records = (0..<20).map(record)
+        for item in records {
+            try writer.append(item)
+        }
+        writer.close()
+
+        let contents = try SessionLogReader.read(url: url)
+
+        #expect(contents.records == records)
+        #expect(contents.skippedLines == 0)
+    }
+
+    @Test("torn and garbage lines are skipped and counted")
+    func tornAndGarbageSkipped() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let good = try EventLogCoding.encodeLine(record(0))
+        var bytes = good + Data([0x0A])
+        bytes += Data("this is not json\n".utf8)
+        bytes += Data("{\"v\":1}\n".utf8)
+        bytes += Data(try EventLogCoding.encodeLine(record(1)).prefix(10))
+        try bytes.write(to: url)
+
+        let contents = try SessionLogReader.read(url: url)
+
+        #expect(contents.records == [record(0)])
+        #expect(contents.skippedLines == 3)
+    }
+}

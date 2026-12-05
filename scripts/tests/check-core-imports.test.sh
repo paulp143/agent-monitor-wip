@@ -60,7 +60,9 @@ for line in \
     '@_spi(Private) import SwiftUI' \
     'public import SwiftUI' \
     'internal import AppKit' \
-    '@preconcurrency public import AppKit'; do
+    '@preconcurrency public import AppKit' \
+    'import UserNotifications' \
+    'import struct UserNotifications.UNNotificationRequest'; do
     expect_line 1 "$line"
 done
 

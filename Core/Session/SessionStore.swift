@@ -1,0 +1,444 @@
+import Darwin
+import Foundation
+import Synchronization
+
+/// Error of a `SessionStore` call.
+public enum SessionStoreError: Error, Sendable, Hashable {
+    case unknownSession(SessionID), notResumable(SessionID), busy(SessionID), notRunning(SessionID)
+    case agent(String), storage(StorageError)
+}
+
+/// Owns the sessions of the app: one pipeline per running process, the persisted metadata and logs, and the
+/// `SessionUpdate`s for the UI. Every event is redacted, logged, and reduced before it is published.
+public actor SessionStore {
+    /// Per-session state held by the actor. A class, because the actor mutates it in place.
+    private final class Entry {
+        var metadata: SessionMetadata
+        var state: SessionState
+        /// Opened on first use for a restored session; nil until then.
+        var log: SessionLogWriter?
+        /// The live process, nil when no process runs (stopped, crashed, launch failed).
+        var handle: (any AgentSessionHandle)?
+        var usedFallbackShell = false
+        /// Records published by this store instance (see `SessionUpdate.record`).
+        var sequence = 0
+        var pipeline: Task<Void, Never>?
+        /// Counts the launches of this session. A pipeline clears `handle` only if it is still the current one.
+        var generation = 0
+        /// True while a launch is awaited, so that two calls cannot start two processes.
+        var launching = false
+
+        init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
+            self.metadata = metadata
+            self.state = state
+            self.log = log
+        }
+    }
+
+    private let directory: SessionDirectory
+    private let launcher: any AgentLauncher
+    private let redactor: CredentialRedactor
+    private let clock: @Sendable () -> Date
+    /// Opens the log of a session. Tests replace it with a writer whose appends fail.
+    private let openLog: @Sendable (URL) throws(StorageError) -> SessionLogWriter
+    private let broadcast = Broadcast<SessionUpdate>()
+    private var entries: [SessionID: Entry] = [:]
+    /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
+    public private(set) var skippedOnRestore = 0
+
+    public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
+                now: @escaping @Sendable () -> Date = { Date() }) {
+        self.directory = directory
+        self.launcher = launcher
+        self.redactor = redactor
+        self.clock = now
+        self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
+    }
+
+    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`.
+    init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
+         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter) {
+        self.directory = directory
+        self.launcher = launcher
+        self.redactor = redactor
+        self.clock = now
+        self.openLog = openLog
+    }
+
+    /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
+    public nonisolated func updates() -> AsyncStream<SessionUpdate> {
+        broadcast.subscribe()
+    }
+
+    // MARK: - Commands
+
+    /// Loads the metadata of every session (D5). A running or stopped session comes back `stopped`; `needsYou(crashed)`
+    /// and `needsYou(error)` are kept. A metadata file that cannot be read or decoded (for example an orphan log
+    /// without metadata) or whose `id` differs from its file name is skipped, and counted in `skippedOnRestore`.
+    /// No process starts. Throws `.storage` only if the sessions folder cannot be listed.
+    public func restore() throws(SessionStoreError) -> [SessionSnapshot] {
+        let ids: [SessionID]
+        do {
+            ids = try directory.sessionIDs()
+        } catch {
+            throw .storage(error)
+        }
+        var restored: [SessionSnapshot] = []
+        var skipped = 0
+        for id in ids {
+            let metadata: SessionMetadata
+            do {
+                metadata = try MetadataFile.read(id, in: directory)
+            } catch {
+                skipped += 1
+                continue
+            }
+            guard metadata.id == id else {
+                skipped += 1
+                continue
+            }
+            let state = SessionState.restored(status: metadata.status, cliSessionId: metadata.cliSessionId)
+            let entry = Entry(metadata: metadata, state: state, log: nil)
+            entries[id] = entry
+            restored.append(snapshot(entry))
+        }
+        skippedOnRestore = skipped
+        return restored
+    }
+
+    /// Opens the log, writes the metadata (status starting, `pendingCliSessionId` a fresh UUID; the log is removed again
+    /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
+    /// written; nothing is launched then.
+    /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
+    public func create(project: Project, name: String?) async throws(SessionStoreError) -> SessionID {
+        let id = SessionID()
+        let pending = UUID().uuidString.lowercased()
+        let metadata = SessionMetadata(
+            id: id,
+            name: name.flatMap { $0.isEmpty ? nil : $0 },
+            project: project,
+            agentKind: .claude,
+            pendingCliSessionId: pending,
+            status: .starting,
+            createdAt: clock()
+        )
+        let log: SessionLogWriter
+        do {
+            log = try openLog(directory.logURL(for: id))
+        } catch {
+            throw .storage(error)
+        }
+        do {
+            try MetadataFile.write(metadata, in: directory)
+        } catch {
+            log.close()
+            // Best effort: without metadata the log is an orphan, which restore skips anyway.
+            _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
+            throw .storage(error)
+        }
+        let entry = Entry(metadata: metadata, state: SessionState(), log: log)
+        entries[id] = entry
+        // `launch` publishes the first snapshot, with the process already marked as live.
+        await launch(LaunchRequest(project: project, newCliSessionId: pending), id: id)
+        return id
+    }
+
+    /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or
+    /// `--session-id` with the pending id if the CLI never reported one). Refused with `busy` unless `canSend`.
+    public func send(_ prompt: String, to id: SessionID) async throws(SessionStoreError) {
+        let handle = try await liveHandle(for: id)
+        try await forward { try await handle.send(prompt: prompt) }
+    }
+
+    /// Answers a pending request. A request that is no longer pending gives `agent` with a message; the state
+    /// does not change.
+    public func respond(to requestId: String, in id: SessionID, with decision: UserDecision) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard let handle = entry.handle else { throw .notRunning(id) }
+        try await forward { try await handle.respond(to: requestId, with: decision) }
+    }
+
+    /// Interrupts the running turn.
+    public func interrupt(_ id: SessionID) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard let handle = entry.handle else { throw .notRunning(id) }
+        try await forward { try await handle.interrupt() }
+    }
+
+    /// Stops the process of a session (D5). Returns once the stop was requested; `processExited` follows on the
+    /// event stream.
+    public func stop(_ id: SessionID) async {
+        guard let handle = entries[id]?.handle else { return }
+        await handle.stopSession()
+    }
+
+    /// Starts a stopped or crashed session again through its CLI id. Refused with `busy` while a process runs.
+    public func resume(_ id: SessionID) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard !snapshot(entry).hasLiveProcess else { throw .busy(id) }
+        _ = try await startProcess(id)
+    }
+
+    /// Clears the turn end, error and crash markers the user has seen (D12). Pending requests stay.
+    public func acknowledge(_ id: SessionID) {
+        guard let entry = entries[id] else { return }
+        entry.state.acknowledge()
+        if !persistMetadataIfChanged(entry, movesPendingId: false) {
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+        }
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
+
+    /// Stops every running session in parallel (D5). Returns only after each pipeline has logged `processExited` and
+    /// persisted the final metadata, or after `timeout`. Sessions that are not finished by then keep their last
+    /// persisted status.
+    public func stopAll(timeout: Duration) async {
+        let running: [(any AgentSessionHandle, Task<Void, Never>?)] = entries.values.compactMap { entry in
+            entry.handle.map { ($0, entry.pipeline) }
+        }
+        guard !running.isEmpty else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let once = ResumeOnce(continuation)
+            Task {
+                await withTaskGroup(of: Void.self) { group in
+                    for (handle, pipeline) in running {
+                        group.addTask {
+                            await handle.stopSession()
+                            await pipeline?.value
+                        }
+                    }
+                }
+                once.resume()
+            }
+            Task {
+                // Only a cancelled sleep ends early, and this task is never cancelled.
+                try? await Task.sleep(for: timeout)
+                once.resume()
+            }
+        }
+    }
+
+    /// Stores a new name in the metadata.
+    public func rename(_ id: SessionID, to name: String) throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        var updated = entry.metadata
+        updated.name = name
+        do {
+            try MetadataFile.write(updated, in: directory)
+        } catch {
+            throw .storage(error)
+        }
+        entry.metadata = updated
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
+
+    /// The log of a session, read from disk, with the store's current sequence for it.
+    public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        do {
+            let contents = try SessionLogReader.read(url: directory.logURL(for: id))
+            return LoadedTranscript(contents: contents, sequence: entry.sequence)
+        } catch {
+            throw .storage(error)
+        }
+    }
+
+    // MARK: - Process start
+
+    /// The live process of a session, started first if it has none.
+    private func liveHandle(for id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        if let handle = entry.handle {
+            guard snapshot(entry).canSend else { throw .busy(id) }
+            return handle
+        }
+        return try await startProcess(id)
+    }
+
+    /// Starts the process of a session that has none. The CLI id is the one from `sessionInfo` (`--resume`), or the
+    /// pending id before the CLI reported one (`--session-id`). A session with neither cannot be started.
+    private func startProcess(_ id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard !entry.launching else { throw .busy(id) }
+        let cliId = entry.metadata.cliSessionId
+        let pendingId = entry.metadata.pendingCliSessionId
+        guard cliId != nil || pendingId != nil else { throw .notResumable(id) }
+        if entry.log == nil {
+            do {
+                entry.log = try openLog(directory.logURL(for: id))
+            } catch {
+                throw .storage(error)
+            }
+        }
+        let request = LaunchRequest(
+            project: entry.metadata.project,
+            newCliSessionId: cliId == nil ? pendingId : nil,
+            resumeCliSessionId: cliId
+        )
+        await launch(request, id: id)
+        guard let handle = entry.handle else {
+            throw .agent("Claude could not be started.")
+        }
+        return handle
+    }
+
+    /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown. The session is
+    /// live from the first snapshot of the launch until the launch has failed or the process handle is stored.
+    private func launch(_ request: LaunchRequest, id: SessionID) async {
+        guard let entry = entries[id] else { return }
+        entry.launching = true
+        broadcast.yield(.snapshot(snapshot(entry)))
+        let launched: LaunchedSession
+        do {
+            launched = try await launcher.launch(request)
+        } catch {
+            entry.launching = false
+            // The message can carry the launcher's error text, so it is redacted like every other event.
+            let failure = LaunchFailure(message: "Claude could not be started: \(error)")
+            record(redactor.redact(.launchFailed(failure)), in: entry)
+            return
+        }
+        // No suspension between clearing `launching` and storing the handle, so the session never looks dead here.
+        entry.launching = false
+        entry.generation += 1
+        let generation = entry.generation
+        entry.handle = launched.handle
+        entry.usedFallbackShell = launched.usedFallbackShell
+        // Subscribe before start, so that no event of the process is lost.
+        let events = launched.handle.subscribe()
+        entry.pipeline = Task { [weak self] in
+            for await event in events {
+                await self?.ingest(event, id: id)
+            }
+            await self?.pipelineEnded(id: id, generation: generation)
+        }
+        launched.handle.start()
+    }
+
+    // MARK: - Pipeline
+
+    private func ingest(_ event: AgentEvent, id: SessionID) {
+        guard let entry = entries[id] else { return }
+        record(redactor.redact(event), in: entry)
+    }
+
+    private func pipelineEnded(id: SessionID, generation: Int) {
+        guard let entry = entries[id], entry.generation == generation else { return }
+        entry.handle = nil
+        entry.pipeline = nil
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
+
+    /// One event, in one actor step: log, sequence, reduce, persist metadata if it changed, publish.
+    /// A failed log append or metadata write publishes a `hostNotice` after the record. That error is not logged
+    /// and does not change the state, so the session keeps running.
+    private func record(_ event: AgentEvent, in entry: Entry) {
+        let id = entry.metadata.id
+        let stamped = AgentEventRecord(timestamp: clock(), event: event)
+        let logged = append(stamped, to: entry)
+        entry.sequence += 1
+        broadcast.yield(.record(id, sequence: entry.sequence, stamped))
+        entry.state.apply(event)
+        if case .processExited = event {
+            entry.handle = nil
+        }
+        let movesPendingId: Bool
+        if case .sessionInfo(let info) = event {
+            movesPendingId = info.sessionId != nil
+        } else {
+            movesPendingId = false
+        }
+        let saved = persistMetadataIfChanged(entry, movesPendingId: movesPendingId)
+        broadcast.yield(.snapshot(snapshot(entry)))
+
+        if !logged {
+            publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
+        }
+        if !saved {
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+        }
+    }
+
+    /// Publishes a `hostNotice` record that is not logged and does not change the state.
+    private func publishWarning(_ error: AgentError, _ entry: Entry) {
+        entry.sequence += 1
+        let warning = AgentEventRecord(timestamp: clock(), event: .hostNotice(error))
+        broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, warning))
+    }
+
+    /// `true` if the record was appended to the log.
+    private func append(_ record: AgentEventRecord, to entry: Entry) -> Bool {
+        guard let log = entry.log else { return false }
+        do {
+            try log.append(record)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Copies status and CLI ids into the metadata and writes it, if one of them changed. A received `sessionInfo`
+    /// moves the pending id into `cliSessionId` (OPEN-2). `true` if nothing changed or the write succeeded.
+    private func persistMetadataIfChanged(_ entry: Entry, movesPendingId: Bool) -> Bool {
+        var updated = entry.metadata
+        updated.update(from: entry.state, at: clock())
+        if movesPendingId {
+            updated.pendingCliSessionId = nil
+        }
+        guard updated.status != entry.metadata.status
+            || updated.cliSessionId != entry.metadata.cliSessionId
+            || updated.pendingCliSessionId != entry.metadata.pendingCliSessionId else {
+            return true
+        }
+        do {
+            try MetadataFile.write(updated, in: directory)
+            entry.metadata = updated
+            return true
+        } catch {
+            entry.metadata = updated
+            return false
+        }
+    }
+
+    private func snapshot(_ entry: Entry) -> SessionSnapshot {
+        SessionSnapshot(
+            metadata: entry.metadata,
+            status: entry.state.status,
+            pendingRequests: entry.state.pendingRequests,
+            usedFallbackShell: entry.usedFallbackShell,
+            hasLiveProcess: entry.handle != nil || entry.launching
+        )
+    }
+
+    /// Runs a call on the live process. Any error becomes `agent` with a message; the session state is unchanged.
+    private func forward(_ body: () async throws -> Void) async throws(SessionStoreError) {
+        do {
+            try await body()
+        } catch {
+            throw .agent(Self.agentMessage(for: error))
+        }
+    }
+
+    private static func agentMessage(for error: any Error) -> String {
+        if case ClaudeSessionError.requestNotPending = error {
+            return "The request is no longer pending."
+        }
+        return "Claude did not accept the command."
+    }
+}
+
+/// Resumes a continuation once, whichever of two tasks gets there first.
+private final class ResumeOnce: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Void, Never>?>
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = Mutex(continuation)
+    }
+
+    func resume() {
+        continuation.withLock { pending in
+            pending?.resume()
+            pending = nil
+        }
+    }
+}

@@ -1,0 +1,171 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import AgentMonitorCore
+
+/// A scripted stand-in for a Claude process. The test emits events; no process is started.
+final class FakeAgentSession: AgentSessionHandle {
+    struct Response: Sendable, Hashable {
+        let requestId: String
+        let decision: UserDecision
+    }
+
+    private struct State {
+        var subscribeCount = 0
+        var subscribersAtStart: Int?
+        var prompts: [String] = []
+        var responses: [Response] = []
+        var interrupts = 0
+        var stopCalls = 0
+        var sendError: (any Error)?
+        var respondError: (any Error)?
+        var exitOnStop = false
+    }
+
+    private let state = Mutex(State())
+    private let broadcast = Broadcast<AgentEvent>()
+
+    /// Number of `subscribe()` calls made before `start()` was called; -1 if `start()` was never called.
+    var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
+    var prompts: [String] { state.withLock { $0.prompts } }
+    var responses: [Response] { state.withLock { $0.responses } }
+    var interrupts: Int { state.withLock { $0.interrupts } }
+    var stopCalls: Int { state.withLock { $0.stopCalls } }
+
+    func configure(sendError: (any Error)? = nil, respondError: (any Error)? = nil, exitOnStop: Bool = false) {
+        state.withLock {
+            $0.sendError = sendError
+            $0.respondError = respondError
+            $0.exitOnStop = exitOnStop
+        }
+    }
+
+    /// Delivers an event to every subscriber, as the process would.
+    func emit(_ event: AgentEvent) {
+        broadcast.yield(event)
+    }
+
+    func finish() {
+        broadcast.finish()
+    }
+
+    func subscribe() -> AsyncStream<AgentEvent> {
+        state.withLock { $0.subscribeCount += 1 }
+        return broadcast.subscribe()
+    }
+
+    func start() {
+        state.withLock { state in
+            if state.subscribersAtStart == nil {
+                state.subscribersAtStart = state.subscribeCount
+            }
+        }
+    }
+
+    func send(prompt: String) async throws {
+        let error = state.withLock { state -> (any Error)? in
+            state.prompts.append(prompt)
+            return state.sendError
+        }
+        if let error { throw error }
+    }
+
+    func respond(to requestId: String, with decision: UserDecision) async throws {
+        let error = state.withLock { state -> (any Error)? in
+            state.responses.append(Response(requestId: requestId, decision: decision))
+            return state.respondError
+        }
+        if let error { throw error }
+    }
+
+    func interrupt() async throws {
+        state.withLock { $0.interrupts += 1 }
+    }
+
+    func stopSession() async {
+        let exits = state.withLock { state -> Bool in
+            state.stopCalls += 1
+            return state.exitOnStop
+        }
+        if exits {
+            broadcast.yield(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: .closeStdin)))
+            broadcast.finish()
+        }
+    }
+}
+
+/// Hands out `FakeAgentSession`s. A launch can be made to fail once.
+final class FakeLauncher: AgentLauncher {
+    struct LaunchFailureForTest: Error {}
+
+    /// A launch error whose description is the given text, as the launcher's errors describe themselves.
+    struct DescribedLaunchError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private struct State {
+        var requests: [LaunchRequest] = []
+        var handles: [FakeAgentSession] = []
+        var failure: (any Error)?
+    }
+
+    private let state = Mutex(State())
+
+    var requests: [LaunchRequest] { state.withLock { $0.requests } }
+    var handles: [FakeAgentSession] { state.withLock { $0.handles } }
+
+    /// The next launch throws `error`.
+    func failNextLaunch(with error: any Error = LaunchFailureForTest()) {
+        state.withLock { $0.failure = error }
+    }
+
+    func launch(_ request: LaunchRequest) async throws -> LaunchedSession {
+        let failure = state.withLock { state -> (any Error)? in
+            state.requests.append(request)
+            defer { state.failure = nil }
+            return state.failure
+        }
+        if let failure {
+            throw failure
+        }
+        let handle = FakeAgentSession()
+        state.withLock { $0.handles.append(handle) }
+        return LaunchedSession(handle: handle, usedFallbackShell: false)
+    }
+}
+
+/// Holds the elements of one stream in a background task. Tests read the snapshot or wait for a condition.
+final class StreamCollector<Element: Sendable>: Sendable {
+    private final class Store: Sendable {
+        let elements = Mutex<[Element]>([])
+    }
+
+    private let store = Store()
+    private let task: Task<Void, Never>
+
+    init(_ stream: AsyncStream<Element>) {
+        let store = self.store
+        self.task = Task {
+            for await element in stream {
+                store.elements.withLock { $0.append(element) }
+            }
+        }
+    }
+
+    var snapshot: [Element] {
+        store.elements.withLock { $0 }
+    }
+
+    /// Polls until `condition` holds for the elements received so far; fails after 10 seconds.
+    func waitUntil(_ condition: ([Element]) -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(snapshot) {
+            guard ContinuousClock.now < deadline else { throw ProcessTestSupport.Timeout() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func cancel() {
+        task.cancel()
+    }
+}

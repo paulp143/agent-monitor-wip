@@ -1,0 +1,52 @@
+import Foundation
+
+/// What the user decides for a pending request. There is no allow with a changed input: `updatedInput` is
+/// unrepresentable in S5 and comes with S7, together with the rule check on the new input. An allow therefore
+/// always sends the original input.
+public enum UserDecision: Sendable, Hashable {
+    case allow
+    case deny(message: String)
+    case answer([String: String])
+}
+
+/// One running agent session, as the store sees it. Implemented by `ClaudeSession` (`ClaudeSession+Handle.swift`).
+public protocol AgentSessionHandle: Sendable {
+    /// A stream of the events from now on. Subscribe before `start()`.
+    func subscribe() -> AsyncStream<AgentEvent>
+    func start()
+    func send(prompt: String) async throws
+    func respond(to requestId: String, with decision: UserDecision) async throws
+    func interrupt() async throws
+    /// Named `stopSession`, not `stop`: `ClaudeSession.stop(_:) -> ProcessExit` already exists and would collide.
+    func stopSession() async
+}
+
+/// What a launch starts. Exactly one of the two ids is set: `newCliSessionId` gives `--session-id`,
+/// `resumeCliSessionId` gives `--resume`.
+public struct LaunchRequest: Sendable, Hashable {
+    public var project: Project
+    public var newCliSessionId: String?
+    public var resumeCliSessionId: String?
+
+    public init(project: Project, newCliSessionId: String? = nil, resumeCliSessionId: String? = nil) {
+        self.project = project
+        self.newCliSessionId = newCliSessionId
+        self.resumeCliSessionId = resumeCliSessionId
+    }
+}
+
+/// A started session. `usedFallbackShell` is true when the login shell was not allowed and `/bin/zsh` was used (D11).
+public struct LaunchedSession: Sendable {
+    public let handle: any AgentSessionHandle
+    public let usedFallbackShell: Bool
+
+    public init(handle: any AgentSessionHandle, usedFallbackShell: Bool) {
+        self.handle = handle
+        self.usedFallbackShell = usedFallbackShell
+    }
+}
+
+/// Starts an agent session for a request.
+public protocol AgentLauncher: Sendable {
+    func launch(_ request: LaunchRequest) async throws -> LaunchedSession
+}

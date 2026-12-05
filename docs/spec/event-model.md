@@ -132,4 +132,4 @@ S2 has no knowledge of `control_request`.
 
 ## Privacy
 
-The session log (D6) contains prompts and tool output. Files must be created with mode 0600. That belongs to the storage step (after S2), not to this model.
+The session log (D6) contains prompts and tool output. Files must be created with mode 0600. That belongs to the storage step (after S2), not to this model. The storage rules (directories and files, lock, redaction, restore) are in [storage.md](storage.md).

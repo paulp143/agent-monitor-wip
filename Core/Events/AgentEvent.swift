@@ -20,6 +20,9 @@ public enum AgentEvent: Sendable, Hashable {
     case stopRequested                         // "stopRequested", data {}
     case processExited(ProcessExit)            // "processExited"
     case launchFailed(LaunchFailure)           // "launchFailed"
+    /// An error the app itself publishes: a failed log or metadata write (`SessionStore`, never logged) or a failed prompt
+    /// write (`ClaudeSession`). The CLI never produces it, so a CLI event can never carry the host origin. Its kind is "hostNotice".
+    case hostNotice(AgentError)
     case unknown(UnknownEvent)                 // "unknown"
 
     /// Stable persisted discriminator (the strings above).
@@ -43,6 +46,7 @@ public enum AgentEvent: Sendable, Hashable {
         case .stopRequested: "stopRequested"
         case .processExited: "processExited"
         case .launchFailed: "launchFailed"
+        case .hostNotice: "hostNotice"
         case .unknown: "unknown"
         }
     }
@@ -102,6 +106,7 @@ extension AgentEvent: Codable {
         case .stopRequested: try container.encode(EmptyPayload(), forKey: .data)
         case .processExited(let payload): try container.encode(payload, forKey: .data)
         case .launchFailed(let payload): try container.encode(payload, forKey: .data)
+        case .hostNotice(let payload): try container.encode(payload, forKey: .data)
         case .unknown(let payload): try container.encode(payload, forKey: .data)
         }
     }
@@ -130,6 +135,7 @@ extension AgentEvent: Codable {
             return .stopRequested
         case "processExited": return .processExited(try decoder.decode(ProcessExit.self, from: bytes))
         case "launchFailed": return .launchFailed(try decoder.decode(LaunchFailure.self, from: bytes))
+        case "hostNotice": return .hostNotice(try decoder.decode(AgentError.self, from: bytes))
         case "unknown": return .unknown(try decoder.decode(UnknownEvent.self, from: bytes))
         default:
             throw DecodingError.dataCorrupted(

@@ -26,6 +26,7 @@ struct AgentEventCodingTests {
         .stopRequested,
         .processExited(ProcessExit(termination: .exited(code: 0), stopRequested: false, stopStage: nil)),
         .launchFailed(LaunchFailure(message: "m")),
+        .hostNotice(AgentError(message: "m", code: "host.logWriteFailed")),
         .unknown(UnknownEvent(agentKind: nil, type: "futureKind", raw: ["kind": "futureKind", "data": ["x": 1]])),
     ]
 
@@ -82,6 +83,7 @@ struct AgentEventCodingTests {
         .processStarted(ProcessStart(resumedSessionId: "s0")),
         .processExited(ProcessExit(termination: .signaled(signal: 15), stopRequested: true, stopStage: .terminate)),
         .launchFailed(LaunchFailure(message: "m")),
+        .hostNotice(AgentError(message: "m", code: "host.logWriteFailed")),
         .unknown(UnknownEvent(agentKind: .agy, type: "x/y", raw: ["type": "x/y", "data": ["x": 1]])),
     ]
 
@@ -110,7 +112,7 @@ struct AgentEventCodingTests {
         #expect(Self.samples.map(\.kind) == [
             "sessionInfo", "userMessage", "assistantText", "thinking", "toolCall", "toolResult", "plan",
             "permissionRequest", "question", "requestResolved", "turnEnded", "agentError", "rateLimit",
-            "stderr", "processStarted", "stopRequested", "processExited", "launchFailed", "unknown",
+            "stderr", "processStarted", "stopRequested", "processExited", "launchFailed", "hostNotice", "unknown",
         ])
     }
 

@@ -1,0 +1,71 @@
+import AgentMonitorCore
+import SwiftUI
+
+/// One entry of the chat.
+struct TranscriptItemView: View {
+    let model: AppModel
+    let snapshot: SessionSnapshot
+    let item: TranscriptItem
+
+    var body: some View {
+        switch item {
+        case .user(_, let text, let isSynthetic):
+            HStack {
+                Spacer(minLength: 60)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if isSynthetic {
+                        Text("Hinweis von Claude")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(text)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .background(isSynthetic ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(0.15),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        case .assistant(_, let markdown):
+            MarkdownView(markdown: markdown)
+        case .thinking(_, let text):
+            ThinkingView(text: text)
+        case .tool(_, let call, let result):
+            ToolCallView(call: call, result: result)
+        case .permission(_, let request, let resolution, let superseded):
+            ApprovalView(model: model, snapshot: snapshot, request: request, resolution: resolution, superseded: superseded)
+        case .question(_, let question, let resolution, let superseded):
+            QuestionView(model: model, snapshot: snapshot, question: question, resolution: resolution, superseded: superseded)
+        case .turnEnd(_, let end):
+            Text(Self.turnLabel(end.outcome))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .error(_, let message, let code, let origin):
+            Label(HostNoticeText.errorText(message: message, code: code, origin: origin), systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+        case .lifecycle(_, let code):
+            Text(LifecycleText.label(code))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .diagnostics(_, let lines):
+            DisclosureGroup("Diagnose") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    static func turnLabel(_ outcome: TurnOutcome) -> String {
+        switch outcome {
+        case .completed: "Antwort beendet"
+        case .failed: "Fehler im Zug"
+        case .interrupted: "Abgebrochen"
+        }
+    }
+}

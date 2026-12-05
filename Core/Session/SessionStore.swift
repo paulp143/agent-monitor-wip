@@ -475,11 +475,12 @@ public actor SessionStore {
         }
     }
 
-    /// True if the log file already holds `limit` bytes or more. A missing file is not full.
+    /// True if the log file holds `limit` bytes or more, or ends with the limit marker (S6): a log stopped by the limit
+    /// can be far below it. A missing file is not full.
     private static func logIsFull(at url: URL, limit: Int) -> Bool {
         var info = stat()
         guard lstat(url.path(percentEncoded: false), &info) == 0 else { return false }
-        return Int(info.st_size) >= limit
+        return Int(info.st_size) >= limit || SessionLogReader.lastRecordIsLimitMarker(at: url)
     }
 
     /// Copies status and CLI ids into the metadata and writes it, if one of them changed. A received `sessionInfo`

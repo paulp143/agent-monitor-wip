@@ -798,6 +798,49 @@ struct SessionStoreTests {
         #expect(restored.first { $0.id == id }?.logFull == true)
     }
 
+    @Test("a log that ends with the limit marker is full after restore, even far below the limit")
+    func markerTailIsFullAfterRestore() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+        let logURL = fixture.directory.logURL(for: id)
+        let sizeAfterMarker = try Data(contentsOf: logURL).count
+        // The restart uses a much larger limit, so only the marker at the end can make the log full.
+        let limit = 100_000
+        try #require(sizeAfterMarker < limit / 10)
+
+        let later = SessionStore(
+            directory: fixture.directory,
+            launcher: fixture.launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: limit, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: limit
+        )
+        let laterUpdates = StreamCollector(later.updates())
+        let restored = try await later.restore()
+        #expect(restored.first { $0.id == id }?.logFull == true)
+
+        // The refused record is still published, but neither it nor a second marker is written to the log.
+        try await later.send("after restart", to: id)
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.emit(.assistantText(AssistantText(text: "after restart")))
+        try await laterUpdates.waitUntil { updates in
+            updates.contains { update in
+                if case .record(_, _, let record) = update, case .assistantText = record.event {
+                    return true
+                }
+                return false
+            }
+        }
+
+        #expect(try Data(contentsOf: logURL).count == sizeAfterMarker)
+        let logged = try SessionLogReader.read(url: logURL).records
+        #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
+        #expect(logged.last.map { isLimitMarker($0.event) } == true)
+    }
+
     @Test("transcript after the limit returns the current sequence and the feed applies only newer records")
     func transcriptAfterLimitIsCurrent() async throws {
         let fixture = try makeLimitedFixture(limit: 1024)

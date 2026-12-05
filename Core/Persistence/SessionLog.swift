@@ -75,7 +75,12 @@ public final class SessionLogWriter: Sendable {
         self.descriptor = descriptor
         self.rawWrite = rawWrite
         self.limit = limit
-        self.state = Mutex(State(size: Int(info.st_size)))
+        // A log that ends with the limit marker is full, however small it is: the marker was written before a restart.
+        let endsAtMarker = SessionLogReader.lastRecordIsLimitMarker(at: url)
+        let size = Int(info.st_size)
+        self.state = Mutex(State(
+            size: size, markerWritten: endsAtMarker, full: endsAtMarker || size >= limit
+        ))
     }
 
     deinit {
@@ -186,6 +191,23 @@ public enum SessionLogReader {
 
     /// Reads the log, or only its last `maxBytes`. Opened with `O_RDONLY|O_NOFOLLOW`. Undecodable or partial lines
     /// are counted, never fatal. When the head is cut off, the line at the cut is dropped without being counted.
+    /// Bytes read from the end of a log to find its last record. A limit marker is far smaller.
+    static let tailProbeBytes = 4096
+
+    /// True if the last complete record of the log is the limit marker (`host.logLimitReached`). Reads at most the last
+    /// 4 KiB. A missing, unreadable or symlinked log is not a marker.
+    static func lastRecordIsLimitMarker(at url: URL) -> Bool {
+        guard let contents = try? read(url: url, maxBytes: tailProbeBytes), let last = contents.records.last else {
+            return false
+        }
+        switch last.event {
+        case .hostNotice(let error), .agentError(let error):
+            return error.code == HostNoticeCode.logLimitReached.rawValue
+        default:
+            return false
+        }
+    }
+
     public static func read(url: URL, maxBytes: Int = Int.max) throws(StorageError) -> SessionLogContents {
         let path = url.path(percentEncoded: false)
         let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)

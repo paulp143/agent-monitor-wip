@@ -36,8 +36,9 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 - The first record that does not fit starts one limit marker: a `hostNotice` with code `host.logLimitReached`. It may
   use a reserve of 4 KiB above the limit, once per log. It is the last logged record. A session that reaches the limit
   keeps running; its records are published but not logged.
-- The snapshot reports `logFull`. `restore()` sets it from the file size (`size >= limit`), so a restart shows the
-  notice again and does not write a second marker. An unreadable log size is not full.
+- The snapshot reports `logFull`. `restore()` sets it when the file size is `size >= limit` or the last record is the
+  marker (read from the last 4 KiB), so a restart shows the notice again and does not write a second marker. A writer opened on
+  such a log starts full and writes no further record and no second marker. An unreadable log size is not full.
 - Sequences are not stored in the file. The store still counts every published record, so `transcript()` returns the
   current sequence and the live feed applies only newer records.
 

@@ -77,13 +77,16 @@ after parsing (`ClaudeInputTests`):
 
 1. A `can_use_tool` request is stored as pending (`ClaudePendingRequest`: id, kind, tool call id, input). It is emitted as
    `permissionRequest` or `question`. A repeated id keeps the first entry.
-2. `respond(to:with:decidedBy:ruleId:)` checks, under the lock: the id is pending and not already in flight, a
+2. `respond(to:with:decidedBy:ruleId:ruleSummary:)` (internal since S7) checks, under the lock: the id is pending and not already in flight, a
    `.answer` fits a question, and an `updatedInput` is an object. Otherwise it throws `requestNotPending` or
    `decisionDoesNotFit` and writes nothing. The id is marked in flight, and the line is queued in the same step.
 3. The sender writes the line. On success the in-flight mark is removed, the pending request is removed, and
    `requestResolved(outcome: allowed | denied | answered, decidedBy, message, answers, ruleId)` is published. If a
    `tool_result` or a `result` already removed the request, nothing is published. On failure the in-flight mark is removed
    and the request stays pending, so a retry is possible.
+   S7: `autoAllow(_:rule:)` (the D15 auto-allow, only from `SessionStore`) is the allow with the original input and
+   `decidedBy: autoRule`, `ruleId` and `ruleSummary` set. A question id throws `decisionDoesNotFit` and writes nothing.
+   The user's card actions are the only other callers of `respond`; see `auto-rules.md`.
 4. A `tool_result` for the pending tool call, and a `result`, remove the pending entry silently.
 5. stdin stays open while a request is pending. Only `stop(_:)` closes it.
 6. When the process exits, after both output streams are read to the end, every pending request is published as

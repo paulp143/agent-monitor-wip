@@ -10,6 +10,11 @@ public struct NotificationTrigger: Sendable {
 
     public init() {}
 
+    /// Drops the remembered reason of a deleted session (S6 item 1), so that no state outlives the session.
+    public mutating func forget(_ id: SessionID) {
+        seen[id] = nil
+    }
+
     /// Returns the reason when `new` enters `needsYou` or changes its reason and the reason was not seen yet.
     /// Returns nil when the chat is visible (`isVisible`: app frontmost and this chat selected) or nothing changed.
     public mutating func evaluate(_ id: SessionID, from old: SessionStatus?, to new: SessionStatus, isVisible: Bool) -> NeedsYouReason? {

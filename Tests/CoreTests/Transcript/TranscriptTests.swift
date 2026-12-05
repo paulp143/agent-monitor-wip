@@ -134,7 +134,7 @@ struct TranscriptTests {
     func hostNoticeCodeRawValues() {
         #expect(HostNoticeCode.allCases.map(\.rawValue) == [
             "host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed", "host.logLimitReached",
-            "host.unknownModel",
+            "host.unknownModel", "host.autoRuleFailed",
         ])
     }
 

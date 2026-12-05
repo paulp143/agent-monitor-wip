@@ -16,4 +16,6 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case logLimitReached = "host.logLimitReached"
     /// The stored model of a session is not known to this version; the CLI default is used (S6).
     case unknownModel = "host.unknownModel"
+    /// An automatic allow (D15) failed or timed out; the request is back with the user. Published, not logged (S7).
+    case autoRuleFailed = "host.autoRuleFailed"
 }

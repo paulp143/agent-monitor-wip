@@ -16,6 +16,7 @@ enum HostNoticeText {
         case .stdinWriteFailed: return "Der Prompt konnte nicht an Claude übergeben werden."
         case .logLimitReached: return "Protokollgrenze erreicht. Ab hier wird nichts mehr gespeichert."
         case .unknownModel: return "Das gespeicherte Modell ist unbekannt. Claude startet mit der Standardauswahl."
+        case .autoRuleFailed: return "Die Regel konnte nicht angewendet werden. Bitte selbst entscheiden."
         }
     }
 }

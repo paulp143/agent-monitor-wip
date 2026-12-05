@@ -32,6 +32,9 @@ public actor SessionStore {
         var logFull = false
         /// True once `host.unknownModel` was published for this session by this store instance (S6).
         var warnedUnknownModel = false
+        /// Request ids that an automatic allow (D15) is answering. They are left out of the status, the snapshot and
+        /// the metadata until the request is resolved, the turn ends or the process exits.
+        var autoResolving: Set<String> = []
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -50,6 +53,10 @@ public actor SessionStore {
     private let logLimit: Int
     /// How long `delete(_:)` waits for the pipeline of a session to end before it throws `busy`.
     private let deleteWaitTimeout: Duration
+    /// The rules and the blocklist (S7). nil: no request is ever answered automatically.
+    private let rules: RuleBook?
+    /// How long an automatic allow may take before the request is returned to the user (D15).
+    private let autoAllowTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
@@ -57,7 +64,7 @@ public actor SessionStore {
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
                 now: @escaping @Sendable () -> Date = { Date() },
-                deleteWaitTimeout: Duration = .seconds(10)) {
+                deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -65,13 +72,16 @@ public actor SessionStore {
         self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
         self.logLimit = SessionLogWriter.defaultLimit
         self.deleteWaitTimeout = deleteWaitTimeout
+        self.rules = rules
+        self.autoAllowTimeout = .seconds(5)
     }
 
     /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`. `logLimit` must be the limit that
     /// `openLog` applies, because `restore()` uses it to tell whether a log is already full.
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
          now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
-         logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10)) {
+         logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10),
+         rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -79,6 +89,8 @@ public actor SessionStore {
         self.openLog = openLog
         self.logLimit = logLimit
         self.deleteWaitTimeout = deleteWaitTimeout
+        self.rules = rules
+        self.autoAllowTimeout = autoAllowTimeout
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -367,6 +379,8 @@ public actor SessionStore {
     /// live from the first snapshot of the launch until the launch has failed or the process handle is stored.
     private func launch(_ request: LaunchRequest, id: SessionID) async {
         guard let entry = entries[id] else { return }
+        // The blocklist and the rules are read at the start of every session, not per request (S7).
+        rules?.reload()
         entry.launching = true
         broadcast.yield(.snapshot(snapshot(entry)))
         let launched: LaunchedSession
@@ -398,9 +412,67 @@ public actor SessionStore {
 
     // MARK: - Pipeline
 
-    private func ingest(_ event: AgentEvent, id: SessionID) {
+    /// One event of the pipeline. A permission request that a rule allows is answered here, by the host (D15): it is
+    /// marked `autoResolving` before it is recorded, so it never shows as needs-you, and the pipeline waits for the
+    /// answer before it reads the next event.
+    private func ingest(_ event: AgentEvent, id: SessionID) async {
         guard let entry = entries[id] else { return }
-        record(redactor.redact(event), in: entry)
+        let redacted = redactor.redact(event)
+        guard let ruleBook = rules, case .permissionRequest(let request) = redacted else {
+            record(redacted, in: entry)
+            return
+        }
+        let context = RuleContext(project: entry.metadata.project, agentKind: entry.metadata.agentKind, resolver: RealpathResolver())
+        guard case .allow(let rule) = ruleBook.evaluate(request, context: context) else {
+            record(redacted, in: entry)
+            return
+        }
+        entry.autoResolving.insert(request.id)
+        record(redacted, in: entry)
+        await answerAutomatically(request.id, rule: rule, id: id, entry: entry)
+    }
+
+    /// Asks the process for the automatic allow. Success leaves the marker in place: the `requestResolved` that the
+    /// process publishes then clears it, so no needs-you appears in between. Failure or timeout returns the request to
+    /// the user, with a host notice that is published but not logged (D15).
+    private func answerAutomatically(_ requestId: String, rule: AutoRule, id: SessionID, entry: Entry) async {
+        let allowed: Bool
+        if let handle = entry.handle {
+            allowed = await Self.completes(within: autoAllowTimeout) {
+                try await handle.autoAllow(requestId, rule: rule)
+            }
+        } else {
+            allowed = false
+        }
+        guard !allowed, entries[id] === entry, entry.autoResolving.contains(requestId) else { return }
+        entry.autoResolving.remove(requestId)
+        if !persistMetadataIfChanged(entry, movesPendingId: false) {
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+        }
+        broadcast.yield(.snapshot(snapshot(entry)))
+        publishWarning(.init(message: "The auto rule could not be applied.", code: HostNoticeCode.autoRuleFailed.rawValue), entry)
+    }
+
+    /// Runs `body` and reports whether it finished without an error within `timeout`. A body still running after the
+    /// timeout is cancelled. Neither task is awaited, so a body that ignores cancellation cannot block the caller.
+    private static func completes(within timeout: Duration, _ body: @escaping @Sendable () async throws -> Void) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(continuation)
+            let attempt = Task {
+                do {
+                    try await body()
+                    once.resume(returning: true)
+                } catch {
+                    once.resume(returning: false)
+                }
+            }
+            Task {
+                // Only a cancelled sleep ends early; this task is never cancelled.
+                try? await Task.sleep(for: timeout)
+                attempt.cancel()
+                once.resume(returning: false)
+            }
+        }
     }
 
     private func pipelineEnded(id: SessionID, generation: Int) {
@@ -420,6 +492,14 @@ public actor SessionStore {
         entry.sequence += 1
         broadcast.yield(.record(id, sequence: entry.sequence, stamped))
         entry.state.apply(event)
+        switch event {
+        case .requestResolved(let resolution):
+            entry.autoResolving.remove(resolution.requestId)
+        case .turnEnded, .processExited:
+            entry.autoResolving.removeAll()
+        default:
+            break
+        }
         if case .processExited = event {
             entry.handle = nil
         }
@@ -510,7 +590,7 @@ public actor SessionStore {
     /// moves the pending id into `cliSessionId` (OPEN-2). `true` if nothing changed or the write succeeded.
     private func persistMetadataIfChanged(_ entry: Entry, movesPendingId: Bool) -> Bool {
         var updated = entry.metadata
-        updated.update(from: entry.state, at: clock())
+        updated.update(from: entry.state, at: clock(), ignoring: entry.autoResolving)
         if movesPendingId {
             updated.pendingCliSessionId = nil
         }
@@ -532,8 +612,8 @@ public actor SessionStore {
     private func snapshot(_ entry: Entry) -> SessionSnapshot {
         SessionSnapshot(
             metadata: entry.metadata,
-            status: entry.state.status,
-            pendingRequests: entry.state.pendingRequests,
+            status: entry.state.status(ignoring: entry.autoResolving),
+            pendingRequests: entry.state.pendingRequests.filter { !entry.autoResolving.contains($0.id) },
             usedFallbackShell: entry.usedFallbackShell,
             hasLiveProcess: entry.handle != nil || entry.launching,
             logFull: entry.logFull

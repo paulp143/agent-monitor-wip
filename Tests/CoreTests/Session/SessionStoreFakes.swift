@@ -27,6 +27,7 @@ final class FakeAgentSession: AgentSessionHandle {
         var sendError: (any Error)?
         var respondError: (any Error)?
         var autoAllowError: (any Error)?
+        var autoAllowHangs = false
         var exitOnStop = false
     }
 
@@ -42,12 +43,13 @@ final class FakeAgentSession: AgentSessionHandle {
     var stopCalls: Int { state.withLock { $0.stopCalls } }
 
     func configure(sendError: (any Error)? = nil, respondError: (any Error)? = nil, exitOnStop: Bool = false,
-                   autoAllowError: (any Error)? = nil) {
+                   autoAllowError: (any Error)? = nil, autoAllowHangs: Bool = false) {
         state.withLock {
             $0.sendError = sendError
             $0.respondError = respondError
             $0.exitOnStop = exitOnStop
             $0.autoAllowError = autoAllowError
+            $0.autoAllowHangs = autoAllowHangs
         }
     }
 
@@ -89,12 +91,20 @@ final class FakeAgentSession: AgentSessionHandle {
         if let error { throw error }
     }
 
+    /// Like `ClaudeSession`, a successful auto-allow publishes `requestResolved` with `decidedBy: autoRule`.
     func autoAllow(_ requestId: String, rule: AutoRule) async throws {
-        let error = state.withLock { state -> (any Error)? in
+        let (error, hangs) = state.withLock { state -> ((any Error)?, Bool) in
             state.autoAllows.append(AutoAllow(requestId: requestId, ruleId: rule.id))
-            return state.autoAllowError
+            return (state.autoAllowError, state.autoAllowHangs)
+        }
+        if hangs {
+            // Cancellation ends the wait, as the store cancels an auto-allow that timed out.
+            try await Task.sleep(for: .seconds(60))
         }
         if let error { throw error }
+        broadcast.yield(.requestResolved(RequestResolution(
+            requestId: requestId, outcome: .allowed, decidedBy: .autoRule, ruleId: rule.id, ruleSummary: rule.summary
+        )))
     }
 
     func interrupt() async throws {

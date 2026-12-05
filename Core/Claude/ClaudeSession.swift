@@ -110,12 +110,14 @@ public final class ClaudeSession: Sendable {
 
     /// Answers a pending permission request or question. A request is answered once: a second call for the same id
     /// throws `requestNotPending` and writes nothing. A failed write keeps the request pending.
+    /// Internal (D15): the only callers are the user's card actions (`decidedBy: .user`) and `autoAllow`.
     /// - Throws: `requestNotPending`, `decisionDoesNotFit`, `encodingFailed`, `stdinClosed` or `writeFailed`.
-    public func respond(
+    func respond(
         to requestId: String,
         with decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
-        ruleId: String?
+        ruleId: String?,
+        ruleSummary: RuleSummary? = nil
     ) async throws(ClaudeSessionError) {
         let result: Result<Void, ClaudeSessionError> = await withCheckedContinuation { continuation in
             // Checks, the in-flight mark and the enqueue happen under one lock, so a concurrent second call fails.
@@ -131,7 +133,8 @@ public final class ClaudeSession: Sendable {
                 }
                 state.inFlight.insert(requestId)
                 let job = Job(line: line) { [self] result in
-                    self.finishResponse(requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId, result: result)
+                    self.finishResponse(requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId,
+                                        ruleSummary: ruleSummary, result: result)
                     continuation.resume(returning: result)
                 }
                 guard enqueue(job) else {
@@ -316,12 +319,14 @@ public final class ClaudeSession: Sendable {
         decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
         ruleId: String?,
+        ruleSummary: RuleSummary?,
         result: Result<Void, ClaudeSessionError>
     ) {
         let resolution = state.withLock { state -> RequestResolution? in
             state.inFlight.remove(requestId)
             guard case .success = result, state.mapper.removePending(requestId) != nil else { return nil }
-            return Self.resolution(requestId: requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId)
+            return Self.resolution(requestId: requestId, decision: decision, decidedBy: decidedBy,
+                                   ruleId: ruleId, ruleSummary: ruleSummary)
         }
         if let resolution {
             events.yield(.requestResolved(resolution))
@@ -355,15 +360,19 @@ public final class ClaudeSession: Sendable {
         requestId: String,
         decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
-        ruleId: String?
+        ruleId: String?,
+        ruleSummary: RuleSummary?
     ) -> RequestResolution {
         switch decision {
         case .allow:
-            return RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: decidedBy, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: decidedBy,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         case .deny(let message):
-            return RequestResolution(requestId: requestId, outcome: .denied, decidedBy: decidedBy, message: message, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .denied, decidedBy: decidedBy, message: message,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         case .answer(let answers):
-            return RequestResolution(requestId: requestId, outcome: .answered, decidedBy: decidedBy, answers: answers, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .answered, decidedBy: decidedBy, answers: answers,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         }
     }
 

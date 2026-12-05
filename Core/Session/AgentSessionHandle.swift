@@ -16,6 +16,9 @@ public protocol AgentSessionHandle: Sendable {
     func start()
     func send(prompt: String) async throws
     func respond(to requestId: String, with decision: UserDecision) async throws
+    /// Answers a permission request with an allow that the app takes on `rule` (D15). Only the session store calls it,
+    /// after the blocklist check. The input is the original input; the resolution is logged as `decidedBy: autoRule`.
+    func autoAllow(_ requestId: String, rule: AutoRule) async throws
     func interrupt() async throws
     /// Named `stopSession`, not `stop`: `ClaudeSession.stop(_:) -> ProcessExit` already exists and would collide.
     func stopSession() async

@@ -399,6 +399,51 @@ struct ClaudeSessionTests {
         #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
     }
 
+    // MARK: D15 - auto-allow
+
+    @Test("autoAllow sends the original input and publishes decidedBy autoRule with rule id and summary")
+    func autoAllowSendsOriginalInput() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try permissionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "permissionRequest" } }
+        let rule = AutoRule(id: "rule-1", toolName: "Bash", pattern: "git status",
+                            scope: .agentKind(.claude), createdAt: Date(timeIntervalSince1970: 1))
+        try await session.autoAllow(requestId, rule: rule)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        let echoes = try Fake.stderrObjects(snapshot, type: "control_response")
+        let expected = try ClaudeInput.controlResponse(
+            requestId: requestId, decision: .allow(updatedInput: nil), originalInput: try permissionInput()
+        ).line()
+        #expect(echoes == [try JSONValue(parsing: Data(expected.utf8))])
+        let resolution = RequestResolution(
+            requestId: requestId, outcome: .allowed, decidedBy: .autoRule, ruleId: "rule-1", ruleSummary: rule.summary
+        )
+        #expect(snapshot.filter { $0.kind == "requestResolved" } == [.requestResolved(resolution)])
+    }
+
+    @Test("autoAllow on a question id throws decisionDoesNotFit and writes nothing")
+    func autoAllowOnQuestionWritesNothing() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let (session, events, requestId) = try questionSession(directory)
+        session.start()
+        try await events.waitUntil { $0.contains { $0.kind == "question" } }
+        let rule = AutoRule(id: "rule-2", toolName: "AskUserQuestion", pattern: nil,
+                            scope: .agentKind(.claude), createdAt: Date(timeIntervalSince1970: 1))
+        await #expect(throws: ClaudeSessionError.decisionDoesNotFit(requestId)) {
+            try await session.autoAllow(requestId, rule: rule)
+        }
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        #expect(try Fake.stderrObjects(events.snapshot, type: "control_response").isEmpty)
+    }
+
     // MARK: T14 - interrupt, stop, order
 
     @Test("interrupt writes the interrupt line and the next error result maps to interrupted")

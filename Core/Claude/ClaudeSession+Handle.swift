@@ -16,6 +16,13 @@ extension ClaudeSession: AgentSessionHandle {
         try await respond(to: requestId, with: mapped, decidedBy: .user, ruleId: nil)
     }
 
+    /// The D15 auto-allow: an allow with the original input, logged as `decidedBy: autoRule` with the rule id and its
+    /// summary. A question id throws `decisionDoesNotFit` and writes nothing.
+    public func autoAllow(_ requestId: String, rule: AutoRule) async throws {
+        try await respond(to: requestId, with: .allow(updatedInput: nil), decidedBy: .autoRule,
+                          ruleId: rule.id, ruleSummary: rule.summary)
+    }
+
     /// Stops the process with the standard policy. `processExited` follows on the event stream.
     public func stopSession() async {
         _ = await stop(.standard)

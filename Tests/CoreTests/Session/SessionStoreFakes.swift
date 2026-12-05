@@ -10,15 +10,23 @@ final class FakeAgentSession: AgentSessionHandle {
         let decision: UserDecision
     }
 
+    /// An automatic allow the store asked for.
+    struct AutoAllow: Sendable, Hashable {
+        let requestId: String
+        let ruleId: String
+    }
+
     private struct State {
         var subscribeCount = 0
         var subscribersAtStart: Int?
         var prompts: [String] = []
         var responses: [Response] = []
+        var autoAllows: [AutoAllow] = []
         var interrupts = 0
         var stopCalls = 0
         var sendError: (any Error)?
         var respondError: (any Error)?
+        var autoAllowError: (any Error)?
         var exitOnStop = false
     }
 
@@ -29,14 +37,17 @@ final class FakeAgentSession: AgentSessionHandle {
     var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
     var prompts: [String] { state.withLock { $0.prompts } }
     var responses: [Response] { state.withLock { $0.responses } }
+    var autoAllows: [AutoAllow] { state.withLock { $0.autoAllows } }
     var interrupts: Int { state.withLock { $0.interrupts } }
     var stopCalls: Int { state.withLock { $0.stopCalls } }
 
-    func configure(sendError: (any Error)? = nil, respondError: (any Error)? = nil, exitOnStop: Bool = false) {
+    func configure(sendError: (any Error)? = nil, respondError: (any Error)? = nil, exitOnStop: Bool = false,
+                   autoAllowError: (any Error)? = nil) {
         state.withLock {
             $0.sendError = sendError
             $0.respondError = respondError
             $0.exitOnStop = exitOnStop
+            $0.autoAllowError = autoAllowError
         }
     }
 
@@ -74,6 +85,14 @@ final class FakeAgentSession: AgentSessionHandle {
         let error = state.withLock { state -> (any Error)? in
             state.responses.append(Response(requestId: requestId, decision: decision))
             return state.respondError
+        }
+        if let error { throw error }
+    }
+
+    func autoAllow(_ requestId: String, rule: AutoRule) async throws {
+        let error = state.withLock { state -> (any Error)? in
+            state.autoAllows.append(AutoAllow(requestId: requestId, ruleId: rule.id))
+            return state.autoAllowError
         }
         if let error { throw error }
     }

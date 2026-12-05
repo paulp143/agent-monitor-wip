@@ -44,6 +44,17 @@ struct InteractionLifecycleCodingTests {
         #expect(try decode(RequestResolution.self, text) == resolution)
     }
 
+    @Test("ruleSummary is optional: old records decode without it, and a summary round-trips")
+    func ruleSummaryIsOptional() throws {
+        let old = "{\"decidedBy\":\"user\",\"outcome\":\"allowed\",\"requestId\":\"r1\"}"
+        #expect(try decode(RequestResolution.self, old).ruleSummary == nil)
+        let summary = RuleSummary(toolName: "Bash", pattern: "git status", scope: .project)
+        let resolution = RequestResolution(requestId: "r1", outcome: .allowed, decidedBy: .autoRule,
+                                           ruleId: "rule-1", ruleSummary: summary)
+        #expect(try decode(RequestResolution.self, try json(resolution)) == resolution)
+        #expect(try json(summary) == "{\"pattern\":\"git status\",\"scope\":\"project\",\"toolName\":\"Bash\"}")
+    }
+
     @Test("outcome and source raw values are pinned")
     func enumRawValues() {
         #expect([ResolutionOutcome.allowed, .denied, .answered, .cancelled].map(\.rawValue)

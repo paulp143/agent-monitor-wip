@@ -85,4 +85,16 @@ struct SessionMetadataTests {
             try PersistenceCoding.makeDecoder().decode(SessionMetadata.self, from: Data(text.utf8))
         }
     }
+
+    @Test("update ignoring a pending id does not persist needsYou")
+    func updateIgnoringPendingId() {
+        let started: [AgentEvent] = [.processStarted(ProcessStart()), .userMessage(UserMessage(text: "go")),
+                                     .permissionRequest(PermissionRequest(id: "p1", toolName: "Bash", input: ["command": "ls"]))]
+        let state = SessionState.reduce(started)
+        var metadata = makeMetadata()
+        metadata.update(from: state, at: stamp, ignoring: ["p1"])
+        #expect(metadata.status == .running)
+        metadata.update(from: state, at: stamp)
+        #expect(metadata.status == .needsYou(.permission))
+    }
 }

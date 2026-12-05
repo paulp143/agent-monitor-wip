@@ -292,4 +292,12 @@ struct SessionStateTurnTests {
         let state = SessionState.reduce(started + [.stopRequested, .assistantText(AssistantText(text: "bye"))])
         #expect(state.status == .stopping)
     }
+
+    @Test("an ignored pending permission does not give needsYou")
+    func ignoredPermissionIsNotNeedsYou() {
+        let state = SessionState.reduce(started + [permission("p1")])
+        #expect(state.status == .needsYou(.permission))
+        #expect(state.status(ignoring: ["p1"]) == .running)
+        #expect(state.status(ignoring: ["other"]) == .needsYou(.permission))
+    }
 }

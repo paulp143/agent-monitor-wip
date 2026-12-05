@@ -64,9 +64,10 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
         self.updatedAt = updatedAt ?? createdAt
     }
 
-    /// Copies the status and, if it is not nil, the CLI session id from the reducer, and sets `updatedAt`.
-    public mutating func update(from state: SessionState, at date: Date) {
-        status = state.status
+    /// Copies the status and, if it is not nil, the CLI session id from the reducer, and sets `updatedAt`. Pending
+    /// requests in `ignoring` do not count for the status (D15): an automatic allow in progress never persists needsYou.
+    public mutating func update(from state: SessionState, at date: Date, ignoring ids: Set<String> = []) {
+        status = state.status(ignoring: ids)
         if let sessionId = state.cliSessionId {
             cliSessionId = sessionId
         }

@@ -58,6 +58,12 @@ public struct SessionState: Sendable, Hashable {
     /// The status shown in the list. Derived in this order: notRunning, stopping, pending requests,
     /// error, turn ended, running, starting, idle.
     public var status: SessionStatus {
+        status(ignoring: [])
+    }
+
+    /// The status with the pending requests whose ids are in `ids` left out. The app uses it for an automatic allow that
+    /// is being answered, so that no "needs you" appears for it (D15). Nothing else changes.
+    public func status(ignoring ids: Set<String>) -> SessionStatus {
         if phase == .notRunning {
             switch attention {
             case .crashed: return .needsYou(.crashed)
@@ -66,7 +72,7 @@ public struct SessionState: Sendable, Hashable {
             }
         }
         if phase == .stopping { return .stopping }
-        if let first = pendingRequests.first {
+        if let first = pendingRequests.first(where: { !ids.contains($0.id) }) {
             return .needsYou(first.kind == .question ? .question : .permission)
         }
         if attention == .error { return .needsYou(.error) }

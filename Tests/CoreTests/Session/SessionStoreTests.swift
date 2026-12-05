@@ -15,7 +15,7 @@ struct SessionStoreTests {
     }
 
     /// A store on a new scratch folder. The folder is removed by the caller with `StorageTestSupport.remove`.
-    private func makeFixture(environment: [String: String] = [:]) throws -> Fixture {
+    private func makeFixture(environment: [String: String] = [:], deleteWaitTimeout: Duration = .seconds(10)) throws -> Fixture {
         let root = try StorageTestSupport.makeScratchFolder()
         let directory = try SessionDirectory.open(root: root)
         let launcher = FakeLauncher()
@@ -24,7 +24,8 @@ struct SessionStoreTests {
             directory: directory,
             launcher: launcher,
             redactor: CredentialRedactor(environment: environment),
-            now: { Date(timeIntervalSince1970: 1_796_379_330) }
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            deleteWaitTimeout: deleteWaitTimeout
         )
         return Fixture(
             root: root, directory: directory, launcher: launcher, store: store,
@@ -571,5 +572,414 @@ struct SessionStoreTests {
 
         let snapshot = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
         #expect(!snapshot.hasLiveProcess)
+    }
+
+    /// Stops the process of `id` and waits until the session reports `stopped`.
+    private func stopSession(_ fixture: Fixture, _ id: SessionID) async throws {
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.configure(exitOnStop: true)
+        await fixture.store.stop(id)
+        try await waitForStatus(fixture, id, .stopped)
+    }
+
+    @Test("delete removes both files and publishes removed")
+    func deleteRemovesFiles() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: "Gone")
+        try await stopSession(fixture, id)
+
+        try await fixture.store.delete(id)
+
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.logURL(for: id).path(percentEncoded: false)))
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { update in
+                if case .removed(let removed) = update { return removed == id }
+                return false
+            }
+        }
+        await #expect(throws: SessionStoreError.unknownSession(id)) {
+            _ = try await fixture.store.transcript(id)
+        }
+    }
+
+    @Test("delete while live throws busy")
+    func deleteWhileLiveIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.delete(id)
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete while launching throws busy")
+    func deleteWhileLaunchingIsBusy() async throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = GatedLauncher()
+        let store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: [:]))
+        let updates = StreamCollector<SessionUpdate>(store.updates())
+        defer { updates.cancel() }
+        let project = Project(directory: root)
+
+        let creating = Task { try await store.create(project: project, name: nil) }
+        try await updates.waitUntil { collected in
+            collected.contains { update in
+                if case .snapshot(let snapshot) = update { snapshot.hasLiveProcess } else { false }
+            }
+        }
+        let id = try #require(updates.snapshot.lazy.compactMap { update -> SessionID? in
+            if case .snapshot(let snapshot) = update { snapshot.id } else { nil }
+        }.first)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await store.delete(id)
+        }
+        launcher.release()
+        _ = try await creating.value
+        #expect(FileManager.default.fileExists(atPath: directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete waits for the pipeline to end")
+    func deleteWaitsForPipeline() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        // The process is gone, but its event stream is still open: the pipeline is still draining.
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        let deleting = Task { try await fixture.store.delete(id) }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+
+        fake.finish()
+        try await deleting.value
+        #expect(!FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete throws busy when the pipeline does not end within the timeout")
+    func deleteTimesOutOnPipelineThatDoesNotEnd() async throws {
+        let fixture = try makeFixture(deleteWaitTimeout: .milliseconds(100))
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        // Ends the stream at the end of the test, so that no pipeline outlives it.
+        defer { fake.finish() }
+        // The process is gone, but its event stream never ends: the pipeline does not finish.
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.delete(id)
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.logURL(for: id).path(percentEncoded: false)))
+        _ = try await fixture.store.transcript(id)
+    }
+
+    @Test("a deleted id does not come back on restore")
+    func deletedIdDoesNotReturn() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await stopSession(fixture, id)
+        try await fixture.store.delete(id)
+
+        let later = SessionStore(
+            directory: fixture.directory, launcher: fixture.launcher, redactor: CredentialRedactor(environment: [:])
+        )
+        #expect(try await later.restore().isEmpty)
+    }
+
+    @Test("delete of an unknown id throws unknownSession")
+    func deleteUnknownThrows() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = SessionID()
+
+        await #expect(throws: SessionStoreError.unknownSession(id)) {
+            try await fixture.store.delete(id)
+        }
+    }
+
+    @Test("a failed metadata unlink keeps the session, and a later resume appends to its log")
+    func failedDeleteKeepsSession() async throws {
+        let fixture = try makeFixture()
+        let sessions = fixture.directory.sessionsURL.path(percentEncoded: false)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessions)
+            StorageTestSupport.remove(fixture.root)
+        }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await stopSession(fixture, id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: sessions)
+
+        await #expect(throws: SessionStoreError.self) {
+            try await fixture.store.delete(id)
+        }
+        _ = try await fixture.store.transcript(id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessions)
+
+        try await fixture.store.resume(id)
+        let second = try #require(fixture.launcher.handles.last)
+        second.emit(.assistantText(AssistantText(text: "back")))
+        try await fixture.updates.waitUntil { self.records($0, of: id).contains { if case .assistantText = $0.record.event { true } else { false } } }
+        let contents = try SessionLogReader.read(url: fixture.directory.logURL(for: id))
+        #expect(contents.records.contains { if case .assistantText = $0.event { true } else { false } })
+    }
+
+
+    /// A fixture whose logs stop at `limit` bytes (S6). The store gets the same limit for its restore check.
+    private func makeLimitedFixture(limit: Int) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: limit, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: limit
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: Project(directory: root)
+        )
+    }
+
+    /// Emits 20 texts of about 210 bytes each into a 1 KiB log: the first refused record starts the limit notice.
+    /// Published: 20 records and one limit marker, 21 in all.
+    private func fillLimitedLog(_ fixture: Fixture, _ id: SessionID) async throws {
+        let fake = try #require(fixture.launcher.handles.first)
+        for index in 0..<20 {
+            fake.emit(.assistantText(AssistantText(text: "text \(index) " + String(repeating: "x", count: 200))))
+        }
+        try await fixture.updates.waitUntil { self.records($0, of: id).count == 21 }
+    }
+
+    private func isLimitMarker(_ event: AgentEvent) -> Bool {
+        if case .hostNotice(let error) = event {
+            return error.code == HostNoticeCode.logLimitReached.rawValue
+        }
+        return false
+    }
+
+    @Test("after the limit records are still published with increasing sequences")
+    func sequencesContinueAfterLimit() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        try await fillLimitedLog(fixture, id)
+
+        #expect(records(fixture.updates.snapshot, of: id).map(\.sequence) == Array(1...21))
+    }
+
+    @Test("the limit marker is logged once")
+    func limitMarkerLoggedOnce() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        try await fillLimitedLog(fixture, id)
+
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
+        #expect(logged.last.map { isLimitMarker($0.event) } == true)
+        #expect(logged.count < 20)
+    }
+
+    @Test("snapshot logFull is true after the limit and after restore")
+    func logFullAfterLimitAndRestore() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+
+        let latest = try #require(latestSnapshot(fixture.updates.snapshot, of: id))
+        #expect(latest.logFull)
+
+        let later = SessionStore(
+            directory: fixture.directory,
+            launcher: fixture.launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: 1024, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: 1024
+        )
+        let restored = try await later.restore()
+        #expect(restored.first { $0.id == id }?.logFull == true)
+    }
+
+    @Test("mixed sizes: records after a refused large one are published but not logged")
+    func mixedSizesAfterLimit() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        let texts = ["small 0", "small 1", "small 2", String(repeating: "L", count: 900), "small 3", "small 4", "small 5"]
+        for text in texts {
+            fake.emit(.assistantText(AssistantText(text: text)))
+        }
+        try await fixture.updates.waitUntil { self.records($0, of: id).count == texts.count + 1 }
+
+        #expect(records(fixture.updates.snapshot, of: id).map(\.sequence) == Array(1...(texts.count + 1)))
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
+        #expect(logged.last.map { isLimitMarker($0.event) } == true)
+        let loggedTexts = logged.compactMap { record -> String? in
+            if case .assistantText(let assistant) = record.event {
+                return assistant.text
+            }
+            return nil
+        }
+        #expect(loggedTexts == Array(texts.prefix(3)))
+    }
+
+    @Test("a log that ends with the limit marker is full after restore, even far below the limit")
+    func markerTailIsFullAfterRestore() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+        let logURL = fixture.directory.logURL(for: id)
+        let sizeAfterMarker = try Data(contentsOf: logURL).count
+        // The restart uses a much larger limit, so only the marker at the end can make the log full.
+        let limit = 100_000
+        try #require(sizeAfterMarker < limit / 10)
+
+        let later = SessionStore(
+            directory: fixture.directory,
+            launcher: fixture.launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: limit, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: limit
+        )
+        let laterUpdates = StreamCollector(later.updates())
+        let restored = try await later.restore()
+        #expect(restored.first { $0.id == id }?.logFull == true)
+
+        // The refused record is still published, but neither it nor a second marker is written to the log.
+        try await later.send("after restart", to: id)
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.emit(.assistantText(AssistantText(text: "after restart")))
+        try await laterUpdates.waitUntil { updates in
+            updates.contains { update in
+                if case .record(_, _, let record) = update, case .assistantText = record.event {
+                    return true
+                }
+                return false
+            }
+        }
+
+        #expect(try Data(contentsOf: logURL).count == sizeAfterMarker)
+        let logged = try SessionLogReader.read(url: logURL).records
+        #expect(logged.filter { isLimitMarker($0.event) }.count == 1)
+        #expect(logged.last.map { isLimitMarker($0.event) } == true)
+    }
+
+    @Test("a restart with the log one byte under the limit, behind the marker, is full")
+    func markerBehindJustUnderLimitIsFull() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+        let sizeAfterMarker = try Data(contentsOf: fixture.directory.logURL(for: id)).count
+        // The size check alone says not full here: only the marker at the end of the log can make it full.
+        let limit = sizeAfterMarker + 1
+
+        let later = SessionStore(
+            directory: fixture.directory,
+            launcher: fixture.launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url, limit: limit, rawWrite: SessionLogWriter.systemWrite) },
+            logLimit: limit
+        )
+        let restored = try await later.restore()
+
+        #expect(restored.first { $0.id == id }?.logFull == true)
+    }
+
+    @Test("transcript after the limit returns the current sequence and the feed applies only newer records")
+    func transcriptAfterLimitIsCurrent() async throws {
+        let fixture = try makeLimitedFixture(limit: 1024)
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fillLimitedLog(fixture, id)
+
+        let loaded = try await fixture.store.transcript(id)
+        #expect(loaded.sequence == 21)
+        #expect(loaded.contents.records.contains { isLimitMarker($0.event) })
+
+        var feed = TranscriptFeed()
+        _ = feed.beginLoad()
+        feed.finishLoad(loaded.contents.records, sequence: loaded.sequence)
+        feed.receive(AgentEventRecord(timestamp: Date(timeIntervalSince1970: 1_796_379_400), event: .assistantText(AssistantText(text: "stale"))), sequence: 21)
+        #expect(feed.loadedSequence == 21)
+        feed.receive(AgentEventRecord(timestamp: Date(timeIntervalSince1970: 1_796_379_401), event: .assistantText(AssistantText(text: "fresh"))), sequence: 22)
+        #expect(feed.loadedSequence == 22)
+    }
+
+    @Test("create stores the model and launches with it")
+    func createStoresModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .sonnet)
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).model == "sonnet")
+        #expect(fixture.launcher.requests.last?.model == .sonnet)
+    }
+
+    @Test("resume launches with the stored model")
+    func resumeUsesStoredModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.resume(id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, resumeCliSessionId: "cli-1", model: .haiku))
+    }
+
+    @Test("an unknown stored model launches without --model and publishes unknownModel once, unlogged")
+    func unknownModelLaunchesWithoutModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let metadata = SessionMetadata(
+            project: fixture.project, agentKind: .claude, cliSessionId: "cli-1", model: "future-model",
+            status: .stopped, createdAt: Date(timeIntervalSince1970: 1_796_379_330)
+        )
+        try MetadataFile.write(metadata, in: fixture.directory)
+        _ = try await fixture.store.restore()
+
+        try await fixture.store.resume(metadata.id)
+        let first = try #require(fixture.launcher.handles.last)
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, metadata.id, .stopped)
+        try await fixture.store.resume(metadata.id)
+
+        #expect(fixture.launcher.requests.count == 2)
+        #expect(fixture.launcher.requests.allSatisfy { $0.model == nil })
+        let warnings = records(fixture.updates.snapshot, of: metadata.id).filter { record in
+            if case .hostNotice(let error) = record.record.event { error.code == HostNoticeCode.unknownModel.rawValue } else { false }
+        }
+        #expect(warnings.count == 1)
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: metadata.id)).records
+        #expect(!logged.contains { if case .hostNotice = $0.event { true } else { false } })
     }
 }

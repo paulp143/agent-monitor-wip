@@ -124,4 +124,95 @@ struct SessionDirectoryTests {
         #expect(directory.metadataURL(for: id).lastPathComponent == "\(id).json")
         #expect(directory.logURL(for: id).deletingLastPathComponent() == directory.sessionsURL)
     }
+
+    @Test("removeFiles deletes metadata, log and this id's tmp files only")
+    func removeFilesDeletesOwnFiles() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let id = SessionID()
+        let other = SessionID()
+        let folder = directory.sessionsURL.path(percentEncoded: false)
+        let names = [
+            "\(id).json", "\(id).jsonl", "\(id).json.\(UUID().uuidString).tmp",
+            "\(other).json", "\(other).jsonl", "\(other).json.\(UUID().uuidString).tmp",
+        ]
+        for name in names {
+            FileManager.default.createFile(atPath: folder + "/" + name, contents: Data())
+        }
+
+        let errors = try directory.removeFiles(for: id)
+
+        #expect(errors.isEmpty)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: folder).sorted()
+        #expect(remaining == names.filter { $0.hasPrefix("\(other)") }.sorted())
+    }
+
+    @Test("removeFiles with a missing log succeeds")
+    func removeFilesWithoutLog() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let id = SessionID()
+        FileManager.default.createFile(atPath: directory.metadataURL(for: id).path(percentEncoded: false), contents: Data())
+
+        let errors = try directory.removeFiles(for: id)
+
+        #expect(errors.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("sweep removes tmp files and orphan logs older than one hour, keeps younger files, keeps a log whose metadata is unreadable, leaves foreign names")
+    func sweepRemovesOnlyOldLeftovers() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let now = Date()
+        let old = now.addingTimeInterval(-7200)
+        let young = now.addingTimeInterval(-600)
+        let folder = directory.sessionsURL.path(percentEncoded: false)
+        let oldTmp = "\(SessionID().description).json.\(UUID().uuidString).tmp"
+        let youngTmp = "\(SessionID().description).json.\(UUID().uuidString).tmp"
+        let orphan = SessionID().description
+        let youngOrphan = SessionID().description
+        let broken = SessionID().description
+        let foreign = [
+            "notes.tmp", "not-a-uuid.jsonl", "\(SessionID().description).json.tmp",
+        ]
+        let files: [(name: String, date: Date)] = [
+            (oldTmp, old), (youngTmp, young),
+            ("\(orphan).jsonl", old), ("\(youngOrphan).jsonl", young),
+            ("\(broken).jsonl", old), ("\(broken).json", old),
+        ] + foreign.map { ($0, old) }
+        for file in files {
+            let path = folder + "/" + file.name
+            FileManager.default.createFile(atPath: path, contents: Data("{ not json".utf8))
+            try FileManager.default.setAttributes([.modificationDate: file.date], ofItemAtPath: path)
+        }
+
+        let removed = try directory.sweepLeftovers(now: now)
+
+        #expect(removed == 2)
+        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: folder))
+        #expect(remaining == Set([youngTmp, "\(youngOrphan).jsonl", "\(broken).jsonl", "\(broken).json"] + foreign))
+    }
+
+    @Test("removeFiles unlinks a symlinked metadata file itself and leaves its target intact")
+    func removeFilesDoesNotFollowSymlink() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let id = SessionID()
+        let target = root.appending(path: "target.json")
+        FileManager.default.createFile(atPath: target.path(percentEncoded: false), contents: Data("keep".utf8))
+        try FileManager.default.createSymbolicLink(
+            atPath: directory.metadataURL(for: id).path(percentEncoded: false), withDestinationPath: target.path(percentEncoded: false)
+        )
+
+        _ = try directory.removeFiles(for: id)
+
+        var info = stat()
+        #expect(lstat(directory.metadataURL(for: id).path(percentEncoded: false), &info) != 0)
+        #expect(try Data(contentsOf: target) == Data("keep".utf8))
+    }
 }

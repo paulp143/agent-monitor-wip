@@ -14,6 +14,8 @@ enum HostNoticeText {
         case .logWriteFailed: return "Das Session-Log konnte nicht geschrieben werden."
         case .metadataWriteFailed: return "Die Session-Daten konnten nicht gespeichert werden."
         case .stdinWriteFailed: return "Der Prompt konnte nicht an Claude übergeben werden."
+        case .logLimitReached: return "Protokollgrenze erreicht. Ab hier wird nichts mehr gespeichert."
+        case .unknownModel: return "Das gespeicherte Modell ist unbekannt. Claude startet mit der Standardauswahl."
         }
     }
 }

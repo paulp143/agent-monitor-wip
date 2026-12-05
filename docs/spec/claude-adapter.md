@@ -15,7 +15,8 @@ the line shapes are in `docs/spec/cli-interfaces.md`.
 | `ClaudeInput` | `Core/Claude/ClaudeInput.swift` | Encodes one stdin line: user message, control response (allow, deny, answer), interrupt. |
 | `ClaudeToolEdits` | `Core/Claude/ClaudeToolEdits.swift` | `FileEdit`s of a tool call (Edit only, see OPEN-1). |
 | `ClaudeToolDetails` | `Core/Claude/ClaudeToolDetails.swift` | Chooses `ToolResult.details`. |
-| `ClaudeLaunch` | `Core/Claude/ClaudeLaunch.swift` | Argv and launch configuration (OPEN-7). |
+| `ClaudeLaunch` | `Core/Claude/ClaudeLaunch.swift` | Argv and launch configuration (OPEN-7). `--model <alias>` is added when a model is set (S6). |
+| `ClaudeModel` | `Core/Claude/ClaudeModel.swift` | The offered aliases `opus`, `sonnet`, `haiku` (S6). |
 | `ClaudeSession` | `Core/Claude/ClaudeSession.swift` | Wraps a launched `ChildProcess`: sole reader of both streams, serial writer of stdin, fan-out of events, host events. |
 | `Broadcast` | `Core/Support/Broadcast.swift` | Fan-out of the session's events to any number of subscribers. |
 
@@ -108,6 +109,17 @@ after parsing (`ClaudeInputTests`):
   `start()` wait until the session runs.
 - `stop(_:)` calls `start()` if the session was not started, so that the process is reaped and reported.
 - stderr is read for the whole process lifetime, also without subscribers.
+
+## Model (S6)
+
+- The model is chosen per session in the new-session sheet: absent (CLI default), `opus`, `sonnet` or `haiku`. These are
+  CLI aliases, not pinned model ids. No free text reaches the argv (D13).
+- With a model, the argv is the S5 argv with `--model <alias>` inserted before `--resume` or `--session-id`. Without a
+  model the argv is unchanged.
+- The model is passed on every launch, including `--resume`, so a resumed session keeps its model. Whether `claude
+  --resume` without `--model` would keep the original model is not verified (S6 OPEN-5); passing it is correct either way.
+- A stored value this version does not know starts without `--model`, and `host.unknownModel` is published once per
+  store instance (not logged). The `model` in `system/init` is informational only.
 
 ## Open points
 

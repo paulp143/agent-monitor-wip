@@ -8,4 +8,6 @@ public enum StorageError: Error, Sendable, Hashable {
     case systemCallFailed(call: String, errno: Int32)
     case shortWrite(expected: Int, written: Int)
     case encodingFailed, invalidFileName(String)
+    /// The session log would grow past its size limit (S6). Nothing was written.
+    case logLimitReached(limit: Int)
 }

@@ -1,4 +1,4 @@
-# Session storage (S5)
+# Session storage (S5, S6)
 
 Where and how the app keeps sessions: the directory, the file rules, the lock, redaction, restore, and what happens on
 quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10 (canonical project paths), D11
@@ -10,7 +10,11 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
   in Release).
 - `<root>/.lock`: the lock file of the running app instance.
 - `<root>/sessions/`: one `<uuid>.jsonl` (the log) and one `<uuid>.json` (the metadata) per session.
-- Leftover `<uuid>.json.<UUID>.tmp` files are ignored on load and not deleted in S5.
+- Leftover `<uuid>.json.<UUID>.tmp` files and `<uuid>.jsonl` logs without a `<uuid>.json` are ignored on load. At
+  restore, those older than one hour are removed (S6, OPEN-4). Only names built from a UUID are touched; a log whose
+  metadata exists is kept, even if the metadata cannot be decoded.
+- The metadata holds the model alias of the session (`model`, absent means the CLI default). The key is optional, so
+  format version 1 is unchanged.
 
 ## File rules
 
@@ -24,6 +28,37 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 - Metadata is written to a unique temporary file (`O_EXCL`, mode `0600`), synced, and renamed over `<uuid>.json`.
   The temporary file is removed on failure.
 - Reads refuse symlinks (`O_NOFOLLOW`).
+
+## Log size limit (S6)
+
+- One log may hold at most 100 MiB (`SessionLogWriter.defaultLimit`). Past the limit nothing is written and no record
+  is rewritten or truncated. The reader still returns every record up to the limit.
+- The first record that does not fit starts one limit marker: a `hostNotice` with code `host.logLimitReached`. It may
+  use a reserve of 4 KiB above the limit, once per log. It is the last logged record. A session that reaches the limit
+  keeps running; its records are published but not logged.
+- The snapshot reports `logFull`. `restore()` sets it when the file size is `size >= limit` or the last record is the
+  marker (read from the last 4 KiB), so a restart shows the notice again and does not write a second marker. A writer opened on
+  such a log starts full and writes no further record and no second marker. An unreadable log size is not full.
+- Sequences are not stored in the file. The store still counts every published record, so `transcript()` returns the
+  current sequence and the live feed applies only newer records.
+
+## Chat load (S6)
+
+`transcript()` reads at most the last 16 MiB of a log. The cut line is dropped without being counted as skipped, and
+`SessionLogContents.truncatedHead` tells the App to show "Ältere Einträge wurden nicht geladen." A resolution whose
+request was cut off is ignored by the transcript fold.
+
+## Delete (S6, D5, D6)
+
+`SessionStore.delete` refuses with `busy` while a process runs, starts or still drains its pipeline. In this order:
+1. `<uuid>.json` is unlinked first. If this fails, nothing else changes and the session stays. Without metadata an id
+   cannot come back at restore.
+2. The log writer is closed, then `<uuid>.jsonl` and the `<uuid>.json.<UUID>.tmp` files of this id are unlinked
+   (relative to a `O_NOFOLLOW` descriptor of `sessions/`). A failure here is logged with `os.Logger` (category
+   `storage`, no paths) and does not fail the delete (OPEN-2; the sweep removes the rest).
+3. `sessions/` is fsynced, the entry is dropped, and `SessionUpdate.removed` is published.
+
+A deleted session is not restored. Claude's own transcript in `~/.claude` is not touched (OPEN-1).
 
 ## Lock and second instance
 
@@ -70,5 +105,5 @@ and `needsYou(error)`). Log records written after the last metadata write are st
 
 - The project `CLAUDE.md` is still loaded by the CLI in S5 (S4 run 3). This is documentation only: project settings are
   not loaded (D13), but the project instructions are.
-- Large logs load slowly. Log size limits are S6.
-- Leftover temporary metadata files are kept until S6.
+- Logs above 16 MiB show only their tail. Loading older entries on demand is a later phase (GitHub issue #8).
+- Leftover temporary metadata files and orphan logs are removed at restore when older than one hour (S6).

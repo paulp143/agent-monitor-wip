@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Synchronization
 
 /// Error of a `SessionStore` call.
@@ -27,6 +28,10 @@ public actor SessionStore {
         var generation = 0
         /// True while a launch is awaited, so that two calls cannot start two processes.
         var launching = false
+        /// True once the log has reached its size limit. Records are still published, but not logged (S6).
+        var logFull = false
+        /// True once `host.unknownModel` was published for this session by this store instance (S6).
+        var warnedUnknownModel = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -41,28 +46,39 @@ public actor SessionStore {
     private let clock: @Sendable () -> Date
     /// Opens the log of a session. Tests replace it with a writer whose appends fail.
     private let openLog: @Sendable (URL) throws(StorageError) -> SessionLogWriter
+    /// The size limit of a log, used by `restore()` to tell whether a log is already full (S6).
+    private let logLimit: Int
+    /// How long `delete(_:)` waits for the pipeline of a session to end before it throws `busy`.
+    private let deleteWaitTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
     public private(set) var skippedOnRestore = 0
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                deleteWaitTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
         self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
+        self.logLimit = SessionLogWriter.defaultLimit
+        self.deleteWaitTimeout = deleteWaitTimeout
     }
 
-    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`.
+    /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`. `logLimit` must be the limit that
+    /// `openLog` applies, because `restore()` uses it to tell whether a log is already full.
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
-         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter) {
+         now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
+         logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
         self.openLog = openLog
+        self.logLimit = logLimit
+        self.deleteWaitTimeout = deleteWaitTimeout
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -77,6 +93,8 @@ public actor SessionStore {
     /// without metadata) or whose `id` differs from its file name is skipped, and counted in `skippedOnRestore`.
     /// No process starts. Throws `.storage` only if the sessions folder cannot be listed.
     public func restore() throws(SessionStoreError) -> [SessionSnapshot] {
+        // Best effort: leftovers that cannot be removed are skipped or retried at the next start.
+        _ = try? directory.sweepLeftovers()
         let ids: [SessionID]
         do {
             ids = try directory.sessionIDs()
@@ -99,6 +117,7 @@ public actor SessionStore {
             }
             let state = SessionState.restored(status: metadata.status, cliSessionId: metadata.cliSessionId)
             let entry = Entry(metadata: metadata, state: state, log: nil)
+            entry.logFull = Self.logIsFull(at: directory.logURL(for: id), limit: logLimit)
             entries[id] = entry
             restored.append(snapshot(entry))
         }
@@ -110,7 +129,7 @@ public actor SessionStore {
     /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
     /// written; nothing is launched then.
     /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
-    public func create(project: Project, name: String?) async throws(SessionStoreError) -> SessionID {
+    public func create(project: Project, name: String?, model: ClaudeModel? = nil) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
         let pending = UUID().uuidString.lowercased()
         let metadata = SessionMetadata(
@@ -119,6 +138,7 @@ public actor SessionStore {
             project: project,
             agentKind: .claude,
             pendingCliSessionId: pending,
+            model: model?.rawValue,
             status: .starting,
             createdAt: clock()
         )
@@ -139,7 +159,7 @@ public actor SessionStore {
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)
         entries[id] = entry
         // `launch` publishes the first snapshot, with the process already marked as live.
-        await launch(LaunchRequest(project: project, newCliSessionId: pending), id: id)
+        await launch(LaunchRequest(project: project, newCliSessionId: pending, model: model), id: id)
         return id
     }
 
@@ -232,11 +252,57 @@ public actor SessionStore {
         broadcast.yield(.snapshot(snapshot(entry)))
     }
 
+    /// Deletes a session and its files (D6). Refused with `busy` while a process runs or starts, and until the
+    /// pipeline of the last process has ended. The metadata is removed first: if that fails the session stays as it
+    /// was. A deleted session is not restored (D5). Failures of the log and tmp files are logged, not thrown.
+    public func delete(_ id: SessionID) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard entry.handle == nil, !entry.launching else { throw .busy(id) }
+        while let pipeline = entry.pipeline {
+            guard await pipelineEnds(pipeline, within: deleteWaitTimeout) else { throw .busy(id) }
+            guard entries[id] === entry, entry.handle == nil, !entry.launching else { throw .busy(id) }
+        }
+        // No suspension point from here to the removal of the entry.
+        let failures: [StorageError]
+        do {
+            failures = try directory.removeFiles(for: id)
+        } catch {
+            throw .storage(error)
+        }
+        entry.log?.close()
+        entry.log = nil
+        for failure in failures {
+            Self.logger.error("Removing a session file failed: \(String(describing: failure), privacy: .public)")
+        }
+        entries[id] = nil
+        broadcast.yield(.removed(id))
+    }
+
+    private static let logger = Logger(subsystem: "agent-monitor-whip", category: "storage")
+
+    /// Waits until `pipeline` has ended. Returns false if `timeout` passes first. The pipeline is neither cancelled nor
+    /// awaited any further then: the waiting task only ends with the pipeline, so a stuck pipeline does not block the caller.
+    private func pipelineEnds(_ pipeline: Task<Void, Never>, within timeout: Duration) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(continuation)
+            let sleeper = Task {
+                // Cancelled when the pipeline ends first; a cancelled sleep then resumes nothing new.
+                try? await Task.sleep(for: timeout)
+                once.resume(returning: false)
+            }
+            Task {
+                await pipeline.value
+                once.resume(returning: true)
+                sleeper.cancel()
+            }
+        }
+    }
+
     /// The log of a session, read from disk, with the store's current sequence for it.
     public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         do {
-            let contents = try SessionLogReader.read(url: directory.logURL(for: id))
+            let contents = try SessionLogReader.read(url: directory.logURL(for: id), maxBytes: SessionLogReader.tailBytes)
             return LoadedTranscript(contents: contents, sequence: entry.sequence)
         } catch {
             throw .storage(error)
@@ -273,13 +339,28 @@ public actor SessionStore {
         let request = LaunchRequest(
             project: entry.metadata.project,
             newCliSessionId: cliId == nil ? pendingId : nil,
-            resumeCliSessionId: cliId
+            resumeCliSessionId: cliId,
+            model: launchModel(for: entry)
         )
         await launch(request, id: id)
         guard let handle = entry.handle else {
             throw .agent("Claude could not be started.")
         }
         return handle
+    }
+
+    /// The stored model of a session. A value this version does not know starts without `--model` (the CLI default),
+    /// and `host.unknownModel` is published once per store instance (S6).
+    private func launchModel(for entry: Entry) -> ClaudeModel? {
+        guard let stored = entry.metadata.model else { return nil }
+        if let model = ClaudeModel(rawValue: stored) {
+            return model
+        }
+        if !entry.warnedUnknownModel {
+            entry.warnedUnknownModel = true
+            publishWarning(.init(message: "The stored model is unknown.", code: HostNoticeCode.unknownModel.rawValue), entry)
+        }
+        return nil
     }
 
     /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown. The session is
@@ -335,7 +416,7 @@ public actor SessionStore {
     private func record(_ event: AgentEvent, in entry: Entry) {
         let id = entry.metadata.id
         let stamped = AgentEventRecord(timestamp: clock(), event: event)
-        let logged = append(stamped, to: entry)
+        let outcome = append(stamped, to: entry)
         entry.sequence += 1
         broadcast.yield(.record(id, sequence: entry.sequence, stamped))
         entry.state.apply(event)
@@ -349,13 +430,47 @@ public actor SessionStore {
             movesPendingId = false
         }
         let saved = persistMetadataIfChanged(entry, movesPendingId: movesPendingId)
+        // The first refused record starts the limit notice. Later ones are published without a notice.
+        let startsLimitNotice = outcome == .limitReached && !entry.logFull
+        if outcome == .limitReached {
+            entry.logFull = true
+        }
         broadcast.yield(.snapshot(snapshot(entry)))
 
-        if !logged {
+        switch outcome {
+        case .logged:
+            break
+        case .failed:
             publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
+        case .limitReached:
+            if startsLimitNotice {
+                publishLimitMarker(entry)
+            }
         }
         if !saved {
             publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+        }
+    }
+
+    /// Logs and publishes the marker that says where the log stops (S6). Like `publishWarning`, it changes no state
+    /// and writes no metadata. It uses the reserve above the limit, so it is logged at most once per log.
+    private func publishLimitMarker(_ entry: Entry) {
+        let marker = AgentEventRecord(timestamp: clock(), event: .hostNotice(AgentError(
+            message: "The session log reached its size limit.", code: HostNoticeCode.logLimitReached.rawValue
+        )))
+        var logged = false
+        if let log = entry.log {
+            do {
+                try log.appendLimitMarker(marker)
+                logged = true
+            } catch {
+                logged = false
+            }
+        }
+        entry.sequence += 1
+        broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, marker))
+        if !logged {
+            publishWarning(.init(message: "Writing the session log failed.", code: HostNoticeCode.logWriteFailed.rawValue), entry)
         }
     }
 
@@ -366,15 +481,29 @@ public actor SessionStore {
         broadcast.yield(.record(entry.metadata.id, sequence: entry.sequence, warning))
     }
 
-    /// `true` if the record was appended to the log.
-    private func append(_ record: AgentEventRecord, to entry: Entry) -> Bool {
-        guard let log = entry.log else { return false }
+    private enum AppendOutcome: Equatable {
+        case logged, failed, limitReached
+    }
+
+    private func append(_ record: AgentEventRecord, to entry: Entry) -> AppendOutcome {
+        guard let log = entry.log else { return .failed }
         do {
             try log.append(record)
-            return true
+            return .logged
         } catch {
-            return false
+            if case .logLimitReached = error {
+                return .limitReached
+            }
+            return .failed
         }
+    }
+
+    /// True if the log file holds `limit` bytes or more, or ends with the limit marker (S6): a log stopped by the limit
+    /// can be far below it. A missing file is not full.
+    private static func logIsFull(at url: URL, limit: Int) -> Bool {
+        var info = stat()
+        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return false }
+        return Int(info.st_size) >= limit || SessionLogReader.lastRecordIsLimitMarker(at: url)
     }
 
     /// Copies status and CLI ids into the metadata and writes it, if one of them changed. A received `sessionInfo`
@@ -406,7 +535,8 @@ public actor SessionStore {
             status: entry.state.status,
             pendingRequests: entry.state.pendingRequests,
             usedFallbackShell: entry.usedFallbackShell,
-            hasLiveProcess: entry.handle != nil || entry.launching
+            hasLiveProcess: entry.handle != nil || entry.launching,
+            logFull: entry.logFull
         )
     }
 
@@ -428,17 +558,23 @@ public actor SessionStore {
 }
 
 /// Resumes a continuation once, whichever of two tasks gets there first.
-private final class ResumeOnce: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Void, Never>?>
+private final class ResumeOnce<Value: Sendable>: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Value, Never>?>
 
-    init(_ continuation: CheckedContinuation<Void, Never>) {
+    init(_ continuation: CheckedContinuation<Value, Never>) {
         self.continuation = Mutex(continuation)
     }
 
-    func resume() {
+    func resume(returning value: Value) {
         continuation.withLock { pending in
-            pending?.resume()
+            pending?.resume(returning: value)
             pending = nil
         }
+    }
+}
+
+extension ResumeOnce where Value == Void {
+    func resume() {
+        resume(returning: ())
     }
 }

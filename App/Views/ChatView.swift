@@ -24,6 +24,9 @@ struct ChatView: View {
                     .font(.title2)
                 Text(snapshot.status.label)
                     .foregroundStyle(.secondary)
+                Text(ModelText.header(stored: snapshot.metadata.model))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 if snapshot.status == .running {
                     Button("Abbrechen") { model.interrupt(snapshot.id) }
@@ -40,8 +43,38 @@ struct ChatView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            if snapshot.logFull {
+                Text("Protokoll voll (100 MB): Neue Ereignisse werden angezeigt, aber nicht mehr gespeichert.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding()
+    }
+
+    /// After a notification click, the first pending card; otherwise the newest item. The reveal waits until the
+    /// card is in the transcript, so a chat that is still loading scrolls once it has arrived.
+    private func scrollToLatest(_ transcript: Transcript, proxy: ScrollViewProxy) {
+        if model.revealRequest == snapshot.id, let card = firstPendingCard(in: transcript) {
+            proxy.scrollTo(card, anchor: .center)
+            model.finishReveal()
+            return
+        }
+        if let last = transcript.items.last {
+            proxy.scrollTo(last.id, anchor: .bottom)
+        }
+    }
+
+    /// The item id of the first request that is still pending, if it is in the transcript.
+    private func firstPendingCard(in transcript: Transcript) -> Int? {
+        guard let pending = snapshot.pendingRequests.first?.id else { return nil }
+        return transcript.items.first { item in
+            switch item {
+            case .permission(_, let request, nil, _): request.id == pending
+            case .question(_, let question, nil, _): question.id == pending
+            default: false
+            }
+        }?.id
     }
 
     @ViewBuilder
@@ -50,6 +83,11 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        if model.olderEntriesNotLoaded.contains(snapshot.id) {
+                            Text("Ältere Einträge wurden nicht geladen.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if let plan = transcript.latestPlan {
                             PlanView(plan: plan)
                         }
@@ -60,10 +98,14 @@ struct ChatView: View {
                     }
                     .padding()
                 }
+                .onAppear { scrollToLatest(transcript, proxy: proxy) }
                 .onChange(of: transcript.items.count) { _, _ in
-                    if let last = transcript.items.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+                    scrollToLatest(transcript, proxy: proxy)
+                }
+                // A notification click for the session already selected changes only the request, not the items.
+                .onChange(of: model.revealRequest) { _, request in
+                    guard request == snapshot.id else { return }
+                    scrollToLatest(transcript, proxy: proxy)
                 }
             }
         } else {

@@ -132,11 +132,22 @@ struct TranscriptTests {
 
     @Test("the host notice codes have stable raw values")
     func hostNoticeCodeRawValues() {
-        #expect(HostNoticeCode.allCases.map(\.rawValue) == ["host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed"])
+        #expect(HostNoticeCode.allCases.map(\.rawValue) == [
+            "host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed", "host.logLimitReached",
+            "host.unknownModel",
+        ])
     }
 
     @Test("the lifecycle notice codes have stable raw values")
     func lifecycleNoticeCodeRawValues() {
         #expect(LifecycleNoticeCode.allCases.map(\.rawValue) == ["processStarted", "stopRequested", "processExited"])
+    }
+
+    @Test("a resolution without its request is ignored")
+    func resolutionWithoutRequestIgnored() {
+        let resolution = RequestResolution(requestId: "p1", outcome: .allowed, decidedBy: .user)
+        let transcript = fold([.requestResolved(resolution)])
+
+        #expect(transcript.items.isEmpty)
     }
 }

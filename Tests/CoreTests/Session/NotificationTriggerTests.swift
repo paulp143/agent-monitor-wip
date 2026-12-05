@@ -55,4 +55,14 @@ struct NotificationTriggerTests {
         #expect(trigger.evaluate(id, from: .needsYou(.turnEnded), to: .idle, isVisible: false) == nil)
         #expect(trigger.evaluate(id, from: .idle, to: .needsYou(.turnEnded), isVisible: false) == .turnEnded)
     }
+
+    @Test("forget clears the remembered reason")
+    func forgetClearsReason() {
+        var trigger = NotificationTrigger()
+
+        #expect(trigger.evaluate(id, from: .running, to: .needsYou(.turnEnded), isVisible: false) == .turnEnded)
+        trigger.forget(id)
+        // Without the forget, the remembered reason would suppress this announcement.
+        #expect(trigger.evaluate(id, from: nil, to: .needsYou(.turnEnded), isVisible: false) == .turnEnded)
+    }
 }

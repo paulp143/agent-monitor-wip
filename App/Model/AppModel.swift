@@ -30,6 +30,10 @@ final class AppModel {
             }
         }
     }
+    /// Sessions whose chat shows only the end of the log: older entries were not loaded (Q3, S6).
+    private(set) var olderEntriesNotLoaded: Set<SessionID> = []
+    /// Set by a notification click: the chat that should scroll to its first pending card (S6 item 4).
+    private(set) var revealRequest: SessionID?
     /// Set when the data folder cannot be used (for example a second app instance, Q9).
     private(set) var storageError: String?
     /// A short message shown until the user dismisses it.
@@ -92,7 +96,7 @@ final class AppModel {
     // MARK: - Commands
 
     /// Creates a session in `folder`. Refuses protected folders (Q6). On success the new chat is selected.
-    func createSession(in folder: URL, name: String?) async throws {
+    func createSession(in folder: URL, name: String?, model: ClaudeModel? = nil) async throws {
         let project = Project(directory: folder)
         guard !ProtectedLocations.isProtected(project.path, home: NSHomeDirectory()) else {
             throw UserFacingError(message: "Dieser Ordner ist geschützt. Bitte einen Ordner außerhalb von Schreibtisch, Dokumente und Downloads wählen.")
@@ -102,7 +106,7 @@ final class AppModel {
         }
         await notifier.requestAuthorizationIfNeeded()
         do {
-            selection = try await store.create(project: project, name: name)
+            selection = try await store.create(project: project, name: name, model: model)
         } catch {
             throw UserFacingError(message: Self.message(for: error))
         }
@@ -132,6 +136,30 @@ final class AppModel {
         perform { store in try await store.rename(id, to: name) }
     }
 
+    /// Selects a session from a notification click and asks its chat to show the first pending card.
+    /// Answers nothing: the user still presses a button on the card (S5 rule, D3).
+    func reveal(_ id: SessionID) {
+        selection = id
+        revealRequest = id
+    }
+
+    /// Called by the chat once it has scrolled to the pending card.
+    func finishReveal() {
+        revealRequest = nil
+    }
+
+    /// Deletes a stopped session and its files. A refusal or a failed removal shows a short message (S6 item 1).
+    func delete(_ id: SessionID) {
+        guard let store else { return }
+        Task {
+            do {
+                try await store.delete(id)
+            } catch {
+                transientMessage = "Die Session konnte nicht gelöscht werden."
+            }
+        }
+    }
+
     // MARK: - Updates
 
     private func apply(_ update: SessionUpdate) {
@@ -148,6 +176,20 @@ final class AppModel {
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         case .record(let id, let sequence, let record):
             feeds[id]?.receive(record, sequence: sequence)
+        case .removed(let id):
+            snapshots[id] = nil
+            feeds[id] = nil
+            olderEntriesNotLoaded.remove(id)
+            if revealRequest == id {
+                revealRequest = nil
+            }
+            trigger.forget(id)
+            if selection == id {
+                selection = nil
+            }
+            rebuildGroups()
+            notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
+            Task { await notifier.removeDelivered(for: id) }
         }
     }
 
@@ -158,6 +200,9 @@ final class AppModel {
         Task {
             do {
                 let loaded = try await store.transcript(id)
+                if loaded.contents.truncatedHead {
+                    olderEntriesNotLoaded.insert(id)
+                }
                 feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence)
             } catch {
                 feeds[id]?.failLoad()

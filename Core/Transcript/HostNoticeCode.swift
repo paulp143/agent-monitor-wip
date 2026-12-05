@@ -12,4 +12,8 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case metadataWriteFailed = "host.metadataWriteFailed"
     /// The prompt could not be written to the agent's stdin (published by `ClaudeSession`).
     case stdinWriteFailed = "host.stdinWriteFailed"
+    /// The session log reached its size limit. Logged once, as the last record of the log (S6).
+    case logLimitReached = "host.logLimitReached"
+    /// The stored model of a session is not known to this version; the CLI default is used (S6).
+    case unknownModel = "host.unknownModel"
 }

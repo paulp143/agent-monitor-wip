@@ -30,6 +30,8 @@ final class AppModel {
             }
         }
     }
+    /// Sessions whose chat shows only the end of the log: older entries were not loaded (Q3, S6).
+    private(set) var olderEntriesNotLoaded: Set<SessionID> = []
     /// Set when the data folder cannot be used (for example a second app instance, Q9).
     private(set) var storageError: String?
     /// A short message shown until the user dismisses it.
@@ -180,6 +182,9 @@ final class AppModel {
         Task {
             do {
                 let loaded = try await store.transcript(id)
+                if loaded.contents.truncatedHead {
+                    olderEntriesNotLoaded.insert(id)
+                }
                 feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence)
             } catch {
                 feeds[id]?.failLoad()

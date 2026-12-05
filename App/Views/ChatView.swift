@@ -40,6 +40,11 @@ struct ChatView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            if snapshot.logFull {
+                Text("Protokoll voll (100 MB): Neue Ereignisse werden angezeigt, aber nicht mehr gespeichert.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding()
     }
@@ -50,6 +55,11 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
+                        if model.olderEntriesNotLoaded.contains(snapshot.id) {
+                            Text("Ältere Einträge wurden nicht geladen.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if let plan = transcript.latestPlan {
                             PlanView(plan: plan)
                         }

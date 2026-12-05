@@ -52,6 +52,31 @@ struct ChatView: View {
         .padding()
     }
 
+    /// After a notification click, the first pending card; otherwise the newest item. The reveal waits until the
+    /// card is in the transcript, so a chat that is still loading scrolls once it has arrived.
+    private func scrollToLatest(_ transcript: Transcript, proxy: ScrollViewProxy) {
+        if model.revealRequest == snapshot.id, let card = firstPendingCard(in: transcript) {
+            proxy.scrollTo(card, anchor: .center)
+            model.finishReveal()
+            return
+        }
+        if let last = transcript.items.last {
+            proxy.scrollTo(last.id, anchor: .bottom)
+        }
+    }
+
+    /// The item id of the first request that is still pending, if it is in the transcript.
+    private func firstPendingCard(in transcript: Transcript) -> Int? {
+        guard let pending = snapshot.pendingRequests.first?.id else { return nil }
+        return transcript.items.first { item in
+            switch item {
+            case .permission(_, let request, nil, _): request.id == pending
+            case .question(_, let question, nil, _): question.id == pending
+            default: false
+            }
+        }?.id
+    }
+
     @ViewBuilder
     private var transcript: some View {
         if let transcript = model.feeds[snapshot.id]?.transcript {
@@ -73,10 +98,9 @@ struct ChatView: View {
                     }
                     .padding()
                 }
+                .onAppear { scrollToLatest(transcript, proxy: proxy) }
                 .onChange(of: transcript.items.count) { _, _ in
-                    if let last = transcript.items.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+                    scrollToLatest(transcript, proxy: proxy)
                 }
             }
         } else {

@@ -32,6 +32,8 @@ final class AppModel {
     }
     /// Sessions whose chat shows only the end of the log: older entries were not loaded (Q3, S6).
     private(set) var olderEntriesNotLoaded: Set<SessionID> = []
+    /// Set by a notification click: the chat that should scroll to its first pending card (S6 item 4).
+    private(set) var revealRequest: SessionID?
     /// Set when the data folder cannot be used (for example a second app instance, Q9).
     private(set) var storageError: String?
     /// A short message shown until the user dismisses it.
@@ -132,6 +134,18 @@ final class AppModel {
 
     func rename(_ id: SessionID, to name: String) {
         perform { store in try await store.rename(id, to: name) }
+    }
+
+    /// Selects a session from a notification click and asks its chat to show the first pending card.
+    /// Answers nothing: the user still presses a button on the card (S5 rule, D3).
+    func reveal(_ id: SessionID) {
+        selection = id
+        revealRequest = id
+    }
+
+    /// Called by the chat once it has scrolled to the pending card.
+    func finishReveal() {
+        revealRequest = nil
     }
 
     /// Deletes a stopped session and its files. A refusal or a failed removal shows a short message (S6 item 1).

@@ -6,6 +6,8 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     /// Set by the App once the model exists.
     var model: AppModel?
+    /// Opens the main window again if the user closed it. Set by the App.
+    var openMainWindow: (() -> Void)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
@@ -40,9 +42,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let id = SessionID(uuid: uuid)
         Task { @MainActor in
             NSApp.activate()
+            showMainWindow()
             // A notification for a deleted session only brings the window forward.
-            guard model?.snapshots[id] != nil else { return }
-            model?.selection = id
+            guard let model, model.snapshots[id] != nil else { return }
+            model.reveal(id)
+        }
+    }
+
+    /// Brings the main window to the front, or opens it again if it was closed.
+    @MainActor
+    private func showMainWindow() {
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindow?()
         }
     }
 }

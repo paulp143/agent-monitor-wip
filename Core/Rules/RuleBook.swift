@@ -15,6 +15,7 @@ public final class RuleBook: Sendable {
     private struct Snapshot: Sendable {
         var rules: RuleFile.RulesState
         var blocklist: RuleFile.BlocklistState
+        var enabled: Bool
     }
 
     private let root: URL
@@ -27,7 +28,8 @@ public final class RuleBook: Sendable {
     }
 
     private static func load(_ root: URL) -> Snapshot {
-        Snapshot(rules: RuleFile.loadRules(in: root), blocklist: RuleFile.loadBlocklist(in: root))
+        Snapshot(rules: RuleFile.loadRules(in: root), blocklist: RuleFile.loadBlocklist(in: root),
+                 enabled: RuleFile.loadRulesEnabled(in: root))
     }
 
     /// Reads both files again. The session store calls it at the start of every session.
@@ -38,12 +40,14 @@ public final class RuleBook: Sendable {
 
     public var rulesState: RuleFile.RulesState { snapshot.withLock { $0.rules } }
     public var blocklistState: RuleFile.BlocklistState { snapshot.withLock { $0.blocklist } }
+    /// The switch "Automatische Regeln aktiv" (OPEN-3). Off means no request is answered automatically.
+    public var isEnabled: Bool { snapshot.withLock { $0.enabled } }
 
     /// The verdict for a permission request. Without loaded rules or a confirmed blocklist, every request asks.
     public func evaluate(_ request: PermissionRequest, context: RuleContext) -> RuleVerdict {
         snapshot.withLock { state -> RuleVerdict in
             var rules: [AutoRule] = []
-            if case .loaded(let loaded) = state.rules {
+            if state.enabled, case .loaded(let loaded) = state.rules {
                 rules = loaded
             }
             var blocklist: Blocklist?
@@ -60,7 +64,7 @@ public final class RuleBook: Sendable {
         try snapshot.withLock { state throws(RuleBookError) in
             let existing = try Self.rules(of: state)
             do throws(StorageError) {
-                try RuleFile.saveRules(existing + [rule], in: root)
+                try RuleFile.saveRules(existing + [rule], enabled: state.enabled, in: root)
             } catch {
                 throw .storage(error)
             }
@@ -75,11 +79,24 @@ public final class RuleBook: Sendable {
             let remaining = existing.filter { $0.id != ruleId }
             guard remaining.count != existing.count else { return }
             do throws(StorageError) {
-                try RuleFile.saveRules(remaining, in: root)
+                try RuleFile.saveRules(remaining, enabled: state.enabled, in: root)
             } catch {
                 throw .storage(error)
             }
             state.rules = .loaded(remaining)
+        }
+    }
+
+    /// Turns the rules on or off. Off keeps the rules in the file, and no request is answered automatically.
+    public func setEnabled(_ enabled: Bool) throws(RuleBookError) {
+        try snapshot.withLock { state throws(RuleBookError) in
+            let existing = try Self.rules(of: state)
+            do throws(StorageError) {
+                try RuleFile.saveRules(existing, enabled: enabled, in: root)
+            } catch {
+                throw .storage(error)
+            }
+            state.enabled = enabled
         }
     }
 

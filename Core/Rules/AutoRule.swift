@@ -40,7 +40,7 @@ extension RuleScope: Codable {
 
 /// An allow rule (D7). The only action of a rule is allow. `pattern` is required for Bash, Read and Edit (D15); the
 /// name-only tools have none.
-public struct AutoRule: Sendable, Hashable, Codable {
+public struct AutoRule: Sendable, Hashable, Codable, Identifiable {
     /// A UUID string, created when the rule is saved. Logged with every automatic allow.
     public let id: String
     /// The exact tool name (case-sensitive).

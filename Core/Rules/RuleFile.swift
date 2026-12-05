@@ -24,8 +24,10 @@ public enum RuleFile {
         case unreadable
     }
 
+    /// `enabled` is optional, so a file without it keeps the rules on (OPEN-3: the switch "Automatische Regeln aktiv").
     private struct RulesDocument: Codable {
         let formatVersion: Int
+        let enabled: Bool?
         let rules: [AutoRule]
     }
 
@@ -56,13 +58,22 @@ public enum RuleFile {
 
     /// Replaces the rules file with `rules`. Refused with `unreadableFile` if the file exists but cannot be read, so a
     /// corrupt file is never overwritten.
-    public static func saveRules(_ rules: [AutoRule], in root: URL) throws(StorageError) {
+    public static func saveRules(_ rules: [AutoRule], enabled: Bool = true, in root: URL) throws(StorageError) {
         let path = root.appending(path: rulesFileName).path(percentEncoded: false)
         if case .unreadable = loadRules(in: root) {
             throw .unreadableFile(path: path)
         }
-        let bytes = try encode(RulesDocument(formatVersion: formatVersion, rules: rules))
+        let bytes = try encode(RulesDocument(formatVersion: formatVersion, enabled: enabled, rules: rules))
         try writeAtomically(bytes, to: path)
+    }
+
+    /// The rules switch. A missing or unreadable file counts as on: with no readable rules nothing applies anyway.
+    public static func loadRulesEnabled(in root: URL) -> Bool {
+        guard case .bytes(let bytes) = readFile(root.appending(path: rulesFileName)),
+              let document = try? PersistenceCoding.makeDecoder().decode(RulesDocument.self, from: bytes) else {
+            return true
+        }
+        return document.enabled ?? true
     }
 
     // MARK: - Blocklist

@@ -42,6 +42,7 @@ final class AppModel {
     /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
     private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
     private(set) var rulesState: RuleFile.RulesState = .missing
+    private(set) var rulesEnabled = true
 
     @ObservationIgnored private let store: SessionStore?
     @ObservationIgnored private let rules: RuleBook?
@@ -166,10 +167,30 @@ final class AppModel {
         refreshRuleState()
     }
 
+    /// Turns the rules on or off (OPEN-3, Settings).
+    func setRulesEnabled(_ enabled: Bool) {
+        guard let rules else { return }
+        do {
+            try rules.setEnabled(enabled)
+        } catch {
+            transientMessage = "Der Schalter konnte nicht gespeichert werden."
+        }
+        refreshRuleState()
+    }
+
+    /// The rules in force, for the table in Settings. Empty if the file is missing or unreadable.
+    var autoRules: [AutoRule] {
+        if case .loaded(let loaded) = rulesState {
+            return loaded
+        }
+        return []
+    }
+
     /// Copies the rule book's state into the observable properties.
     func refreshRuleState() {
         blocklistState = rules?.blocklistState ?? .unconfirmed
         rulesState = rules?.rulesState ?? .missing
+        rulesEnabled = rules?.isEnabled ?? true
     }
 
     func interrupt(_ id: SessionID) {

@@ -25,6 +25,24 @@ import Testing
         #expect(book.rulesState == .missing)
     }
 
+    @Test func theSwitchTurnsAllRulesOffAndSurvivesARestart() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let book = RuleBook(root: root)
+        let context = RuleContext(project: project, agentKind: .claude, resolver: RealpathResolver())
+        let saved = rule("Bash", "git status", in: project)
+        try book.add(saved)
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_000))
+        #expect(book.evaluate(bash("git status"), context: context) == .allow(saved))
+
+        try book.setEnabled(false)
+        #expect(book.isEnabled == false)
+        #expect(book.evaluate(bash("git status"), context: context) == .ask(.noRule))
+        #expect(RuleBook(root: root).isEnabled == false)
+        #expect(RuleBook(root: root).rulesState == .loaded([saved]))
+    }
+
     @Test func addedRulesApplyOnlyAfterTheBlocklistIsConfirmed() throws {
         let root = try StorageTestSupport.makeScratchFolder()
         defer { StorageTestSupport.remove(root) }

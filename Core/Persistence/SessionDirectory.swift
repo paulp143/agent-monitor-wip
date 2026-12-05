@@ -69,7 +69,56 @@ public final class SessionDirectory: Sendable {
         return found.sorted().compactMap { UUID(uuidString: $0).map { SessionID(uuid: $0) } }
     }
 
+    /// Removes the files of one session: its metadata, its log and its leftover `<uuid>.json.<uuid>.tmp` files.
+    ///
+    /// The metadata goes first, so a failure there leaves the session untouched. A missing file counts as removed.
+    /// Entries are unlinked relative to a descriptor of `sessions/` opened with `O_NOFOLLOW`, so a symlink is
+    /// removed itself and its target is never touched. The folder is synced at the end.
+    /// - Returns: the errors of the log, tmp and sync steps. They are not fatal: the metadata is already gone.
+    /// - Throws: `.systemCallFailed` only when the metadata cannot be unlinked.
+    @discardableResult
+    public func removeFiles(for id: SessionID) throws(StorageError) -> [StorageError] {
+        let folder = sessionsURL.path(percentEncoded: false)
+        let descriptor = Darwin.open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw .systemCallFailed(call: "open", errno: errno)
+        }
+        defer { close(descriptor) }
+
+        let metadataName = "\(id.description).json"
+        if let error = Self.unlinkEntry(metadataName, in: descriptor) {
+            throw error
+        }
+        var failures: [StorageError] = []
+        if let error = Self.unlinkEntry("\(id.description).jsonl", in: descriptor) {
+            failures.append(error)
+        }
+        let tmpPrefix = "\(metadataName)."
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: folder)
+            for name in names where name.hasPrefix(tmpPrefix) && name.hasSuffix(".tmp") {
+                if let error = Self.unlinkEntry(name, in: descriptor) {
+                    failures.append(error)
+                }
+            }
+        } catch {
+            failures.append(.systemCallFailed(call: "readdir", errno: EIO))
+        }
+        if fsync(descriptor) != 0 {
+            failures.append(.systemCallFailed(call: "fsync", errno: errno))
+        }
+        return failures
+    }
+
     // MARK: - Helpers
+
+    /// Unlinks `name` in the folder behind `descriptor`. A missing entry is not an error.
+    private static func unlinkEntry(_ name: String, in descriptor: Int32) -> StorageError? {
+        guard unlinkat(descriptor, name, 0) == 0 || errno == ENOENT else {
+            return .systemCallFailed(call: "unlinkat", errno: errno)
+        }
+        return nil
+    }
 
     /// Creates the folder with mode 0700 if it is missing, then checks that it is a real folder of this user.
     static func ensureDirectory(_ path: String) throws(StorageError) {

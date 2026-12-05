@@ -817,4 +817,57 @@ struct SessionStoreTests {
         feed.receive(AgentEventRecord(timestamp: Date(timeIntervalSince1970: 1_796_379_401), event: .assistantText(AssistantText(text: "fresh"))), sequence: 22)
         #expect(feed.loadedSequence == 22)
     }
+
+    @Test("create stores the model and launches with it")
+    func createStoresModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .sonnet)
+
+        #expect(try MetadataFile.read(id, in: fixture.directory).model == "sonnet")
+        #expect(fixture.launcher.requests.last?.model == .sonnet)
+    }
+
+    @Test("resume launches with the stored model")
+    func resumeUsesStoredModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.sessionInfo(SessionInfo(sessionId: "cli-1")))
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        try await fixture.store.resume(id)
+
+        #expect(fixture.launcher.requests.last == LaunchRequest(project: fixture.project, resumeCliSessionId: "cli-1", model: .haiku))
+    }
+
+    @Test("an unknown stored model launches without --model and publishes unknownModel once, unlogged")
+    func unknownModelLaunchesWithoutModel() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let metadata = SessionMetadata(
+            project: fixture.project, agentKind: .claude, cliSessionId: "cli-1", model: "future-model",
+            status: .stopped, createdAt: Date(timeIntervalSince1970: 1_796_379_330)
+        )
+        try MetadataFile.write(metadata, in: fixture.directory)
+        _ = try await fixture.store.restore()
+
+        try await fixture.store.resume(metadata.id)
+        let first = try #require(fixture.launcher.handles.last)
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, metadata.id, .stopped)
+        try await fixture.store.resume(metadata.id)
+
+        #expect(fixture.launcher.requests.count == 2)
+        #expect(fixture.launcher.requests.allSatisfy { $0.model == nil })
+        let warnings = records(fixture.updates.snapshot, of: metadata.id).filter { record in
+            if case .hostNotice(let error) = record.record.event { error.code == HostNoticeCode.unknownModel.rawValue } else { false }
+        }
+        #expect(warnings.count == 1)
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: metadata.id)).records
+        #expect(!logged.contains { if case .hostNotice = $0.event { true } else { false } })
+    }
 }

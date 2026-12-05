@@ -30,6 +30,8 @@ public actor SessionStore {
         var launching = false
         /// True once the log has reached its size limit. Records are still published, but not logged (S6).
         var logFull = false
+        /// True once `host.unknownModel` was published for this session by this store instance (S6).
+        var warnedUnknownModel = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -122,7 +124,7 @@ public actor SessionStore {
     /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
     /// written; nothing is launched then.
     /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
-    public func create(project: Project, name: String?) async throws(SessionStoreError) -> SessionID {
+    public func create(project: Project, name: String?, model: ClaudeModel? = nil) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
         let pending = UUID().uuidString.lowercased()
         let metadata = SessionMetadata(
@@ -131,6 +133,7 @@ public actor SessionStore {
             project: project,
             agentKind: .claude,
             pendingCliSessionId: pending,
+            model: model?.rawValue,
             status: .starting,
             createdAt: clock()
         )
@@ -151,7 +154,7 @@ public actor SessionStore {
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)
         entries[id] = entry
         // `launch` publishes the first snapshot, with the process already marked as live.
-        await launch(LaunchRequest(project: project, newCliSessionId: pending), id: id)
+        await launch(LaunchRequest(project: project, newCliSessionId: pending, model: model), id: id)
         return id
     }
 
@@ -313,13 +316,28 @@ public actor SessionStore {
         let request = LaunchRequest(
             project: entry.metadata.project,
             newCliSessionId: cliId == nil ? pendingId : nil,
-            resumeCliSessionId: cliId
+            resumeCliSessionId: cliId,
+            model: launchModel(for: entry)
         )
         await launch(request, id: id)
         guard let handle = entry.handle else {
             throw .agent("Claude could not be started.")
         }
         return handle
+    }
+
+    /// The stored model of a session. A value this version does not know starts without `--model` (the CLI default),
+    /// and `host.unknownModel` is published once per store instance (S6).
+    private func launchModel(for entry: Entry) -> ClaudeModel? {
+        guard let stored = entry.metadata.model else { return nil }
+        if let model = ClaudeModel(rawValue: stored) {
+            return model
+        }
+        if !entry.warnedUnknownModel {
+            entry.warnedUnknownModel = true
+            publishWarning(.init(message: "The stored model is unknown.", code: HostNoticeCode.unknownModel.rawValue), entry)
+        }
+        return nil
     }
 
     /// Starts the process for a session. A launch failure is logged as `launchFailed`, not thrown. The session is

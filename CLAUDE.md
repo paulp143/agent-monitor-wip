@@ -1,4 +1,4 @@
-# agent-monitor-whip – notes for agents
+# Sylvr (agent-monitor-whip) – notes for agents
 
 Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy agents as child processes.
 - Goal and scope: [docs/intent/agent-monitor-whip.md](docs/intent/agent-monitor-whip.md)
@@ -14,7 +14,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 - The scripts are parallel-safe: several agents may call `scripts/build.sh` and `scripts/test.sh` at the same time.
   xcodebuild runs under the lock `.build/xcodebuild.lock` (`lockf`). Another run waits at most `AMW_LOCK_TIMEOUT_S` seconds (default 900), otherwise exit 75.
 - `scripts/test.sh` first runs the shell tests in `scripts/tests/`. Put new shell tests there and add them to `test.sh`.
-- All build products live in `.build/` (gitignored). The app is at `.build/DerivedData/Build/Products/Debug/AgentMonitorWhip.app`.
+- All build products live in `.build/` (gitignored). The app is at `.build/DerivedData/Build/Products/Debug/Sylvr.app` (target `AgentMonitorWhip`, product name `Sylvr`; the data folder keeps its name, see D6).
 - Before every commit, `scripts/build.sh && scripts/test.sh` must be green. Exception: a deliberately red test commit in the TDD flow when the plan calls for it.
 - The Python capture harness from S0 is independent of the app. Its tests: `python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v`.
 - D11 smoke check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh` build the app, check the hardened runtime flag (and no `get-task-allow` in Release) and spawn `/bin/echo` from a copy of the signed bundle via `--spawn-smoke`. Run both before committing changes to signing settings, `Config/`, `App/SpawnSmoke.swift` or `Core/ProcessHosting/`. CI does not run them yet (follow-up on feat/ci).

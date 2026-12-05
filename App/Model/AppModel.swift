@@ -264,7 +264,7 @@ final class AppModel {
 
     private static func storageMessage(for error: any Error) -> String {
         if let storage = error as? StorageError, storage == .alreadyInUse {
-            return "Eine andere Instanz von agent-monitor-whip nutzt diesen Datenordner bereits."
+            return "Eine andere Instanz von Sylvr nutzt diesen Datenordner bereits."
         }
         return "Der Datenordner konnte nicht geöffnet werden: \(error)"
     }

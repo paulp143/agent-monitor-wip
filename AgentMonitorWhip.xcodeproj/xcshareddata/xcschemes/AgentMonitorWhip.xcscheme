@@ -15,7 +15,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A1F000000000000000000030"
-               BuildableName = "AgentMonitorWhip.app"
+               BuildableName = "Sylvr.app"
                BlueprintName = "AgentMonitorWhip"
                ReferencedContainer = "container:AgentMonitorWhip.xcodeproj">
             </BuildableReference>
@@ -57,7 +57,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1F000000000000000000030"
-            BuildableName = "AgentMonitorWhip.app"
+            BuildableName = "Sylvr.app"
             BlueprintName = "AgentMonitorWhip"
             ReferencedContainer = "container:AgentMonitorWhip.xcodeproj">
          </BuildableReference>
@@ -74,7 +74,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1F000000000000000000030"
-            BuildableName = "AgentMonitorWhip.app"
+            BuildableName = "Sylvr.app"
             BlueprintName = "AgentMonitorWhip"
             ReferencedContainer = "container:AgentMonitorWhip.xcodeproj">
          </BuildableReference>

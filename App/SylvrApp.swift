@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Entry point of the app: one window with the project list, the chat and the composer.
 @main
-struct AgentMonitorWhipApp: App {
+struct SylvrApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -14,7 +14,7 @@ struct AgentMonitorWhipApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("agent-monitor-whip", id: "main") {
+        WindowGroup("Sylvr", id: "main") {
             ContentView(model: model)
                 .task { await model.start() }
                 .onAppear {

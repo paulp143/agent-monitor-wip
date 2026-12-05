@@ -110,7 +110,59 @@ public final class SessionDirectory: Sendable {
         return failures
     }
 
+    /// Removes leftovers of interrupted writes: `<uuid>.json.<uuid>.tmp` files, and `<uuid>.jsonl` logs without a
+    /// `<uuid>.json`. Only exact UUID-derived names are touched, and only if they are older than `maxAge` (OPEN-4).
+    /// A log whose metadata exists is kept, even if the metadata cannot be decoded.
+    /// - Returns: the number of entries removed.
+    /// - Throws: `.systemCallFailed` if the folder cannot be listed or opened.
+    @discardableResult
+    public func sweepLeftovers(now: Date = Date(), maxAge: TimeInterval = 3600) throws(StorageError) -> Int {
+        let folder = sessionsURL.path(percentEncoded: false)
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: folder)
+        } catch {
+            throw .systemCallFailed(call: "readdir", errno: EIO)
+        }
+        let descriptor = Darwin.open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            throw .systemCallFailed(call: "open", errno: errno)
+        }
+        defer { close(descriptor) }
+
+        let existing = Set(names)
+        var removed = 0
+        for name in names where Self.isLeftover(name, existing: existing) {
+            var info = stat()
+            guard fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+            let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
+            guard now.timeIntervalSince(modified) > maxAge else { continue }
+            if unlinkat(descriptor, name, 0) == 0 {
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     // MARK: - Helpers
+
+    /// `true` for `<uuid>.json.<uuid>.tmp` (the random part may be in any case, as `MetadataFile` writes it) and for `<uuid>.jsonl` without a `<uuid>.json` in `existing`.
+    static func isLeftover(_ name: String, existing: Set<String>) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        if name.hasSuffix(".tmp") {
+            return parts.count == 4 && parts[1] == "json" && parts[3] == "tmp"
+                && isCanonicalUUID(parts[0]) && UUID(uuidString: parts[2]) != nil
+        }
+        if name.hasSuffix(".jsonl") {
+            return parts.count == 2 && isCanonicalUUID(parts[0]) && !existing.contains("\(parts[0]).json")
+        }
+        return false
+    }
+
+    /// A UUID in the lowercase form that `SessionID.description` uses.
+    private static func isCanonicalUUID(_ text: String) -> Bool {
+        UUID(uuidString: text)?.uuidString.lowercased() == text
+    }
 
     /// Unlinks `name` in the folder behind `descriptor`. A missing entry is not an error.
     private static func unlinkEntry(_ name: String, in descriptor: Int32) -> StorageError? {

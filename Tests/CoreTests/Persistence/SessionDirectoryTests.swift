@@ -162,6 +162,41 @@ struct SessionDirectoryTests {
         #expect(!FileManager.default.fileExists(atPath: directory.metadataURL(for: id).path(percentEncoded: false)))
     }
 
+    @Test("sweep removes tmp files and orphan logs older than one hour, keeps younger files, keeps a log whose metadata is unreadable, leaves foreign names")
+    func sweepRemovesOnlyOldLeftovers() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        let now = Date()
+        let old = now.addingTimeInterval(-7200)
+        let young = now.addingTimeInterval(-600)
+        let folder = directory.sessionsURL.path(percentEncoded: false)
+        let oldTmp = "\(SessionID().description).json.\(UUID().uuidString).tmp"
+        let youngTmp = "\(SessionID().description).json.\(UUID().uuidString).tmp"
+        let orphan = SessionID().description
+        let youngOrphan = SessionID().description
+        let broken = SessionID().description
+        let foreign = [
+            "notes.tmp", "not-a-uuid.jsonl", "\(SessionID().description).json.tmp",
+        ]
+        let files: [(name: String, date: Date)] = [
+            (oldTmp, old), (youngTmp, young),
+            ("\(orphan).jsonl", old), ("\(youngOrphan).jsonl", young),
+            ("\(broken).jsonl", old), ("\(broken).json", old),
+        ] + foreign.map { ($0, old) }
+        for file in files {
+            let path = folder + "/" + file.name
+            FileManager.default.createFile(atPath: path, contents: Data("{ not json".utf8))
+            try FileManager.default.setAttributes([.modificationDate: file.date], ofItemAtPath: path)
+        }
+
+        let removed = try directory.sweepLeftovers(now: now)
+
+        #expect(removed == 2)
+        let remaining = Set(try FileManager.default.contentsOfDirectory(atPath: folder))
+        #expect(remaining == Set([youngTmp, "\(youngOrphan).jsonl", "\(broken).jsonl", "\(broken).json"] + foreign))
+    }
+
     @Test("removeFiles unlinks a symlinked metadata file itself and leaves its target intact")
     func removeFilesDoesNotFollowSymlink() throws {
         let root = try StorageTestSupport.makeScratchFolder()

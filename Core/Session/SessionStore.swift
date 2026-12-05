@@ -78,6 +78,8 @@ public actor SessionStore {
     /// without metadata) or whose `id` differs from its file name is skipped, and counted in `skippedOnRestore`.
     /// No process starts. Throws `.storage` only if the sessions folder cannot be listed.
     public func restore() throws(SessionStoreError) -> [SessionSnapshot] {
+        // Best effort: leftovers that cannot be removed are skipped or retried at the next start.
+        _ = try? directory.sweepLeftovers()
         let ids: [SessionID]
         do {
             ids = try directory.sessionIDs()

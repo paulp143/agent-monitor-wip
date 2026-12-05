@@ -15,7 +15,7 @@ struct SessionStoreTests {
     }
 
     /// A store on a new scratch folder. The folder is removed by the caller with `StorageTestSupport.remove`.
-    private func makeFixture(environment: [String: String] = [:]) throws -> Fixture {
+    private func makeFixture(environment: [String: String] = [:], deleteWaitTimeout: Duration = .seconds(10)) throws -> Fixture {
         let root = try StorageTestSupport.makeScratchFolder()
         let directory = try SessionDirectory.open(root: root)
         let launcher = FakeLauncher()
@@ -24,7 +24,8 @@ struct SessionStoreTests {
             directory: directory,
             launcher: launcher,
             redactor: CredentialRedactor(environment: environment),
-            now: { Date(timeIntervalSince1970: 1_796_379_330) }
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            deleteWaitTimeout: deleteWaitTimeout
         )
         return Fixture(
             root: root, directory: directory, launcher: launcher, store: store,
@@ -661,6 +662,26 @@ struct SessionStoreTests {
         fake.finish()
         try await deleting.value
         #expect(!FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+    }
+
+    @Test("delete throws busy when the pipeline does not end within the timeout")
+    func deleteTimesOutOnPipelineThatDoesNotEnd() async throws {
+        let fixture = try makeFixture(deleteWaitTimeout: .milliseconds(100))
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        // Ends the stream at the end of the test, so that no pipeline outlives it.
+        defer { fake.finish() }
+        // The process is gone, but its event stream never ends: the pipeline does not finish.
+        fake.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: true, stopStage: nil)))
+        try await waitForStatus(fixture, id, .stopped)
+
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.delete(id)
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.metadataURL(for: id).path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: fixture.directory.logURL(for: id).path(percentEncoded: false)))
+        _ = try await fixture.store.transcript(id)
     }
 
     @Test("a deleted id does not come back on restore")

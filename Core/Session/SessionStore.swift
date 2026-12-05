@@ -48,32 +48,37 @@ public actor SessionStore {
     private let openLog: @Sendable (URL) throws(StorageError) -> SessionLogWriter
     /// The size limit of a log, used by `restore()` to tell whether a log is already full (S6).
     private let logLimit: Int
+    /// How long `delete(_:)` waits for the pipeline of a session to end before it throws `busy`.
+    private let deleteWaitTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
     public private(set) var skippedOnRestore = 0
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+                now: @escaping @Sendable () -> Date = { Date() },
+                deleteWaitTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
         self.openLog = { url throws(StorageError) in try SessionLogWriter(url: url) }
         self.logLimit = SessionLogWriter.defaultLimit
+        self.deleteWaitTimeout = deleteWaitTimeout
     }
 
     /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`. `logLimit` must be the limit that
     /// `openLog` applies, because `restore()` uses it to tell whether a log is already full.
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
          now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
-         logLimit: Int = SessionLogWriter.defaultLimit) {
+         logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
         self.clock = now
         self.openLog = openLog
         self.logLimit = logLimit
+        self.deleteWaitTimeout = deleteWaitTimeout
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -254,7 +259,7 @@ public actor SessionStore {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         guard entry.handle == nil, !entry.launching else { throw .busy(id) }
         while let pipeline = entry.pipeline {
-            await pipeline.value
+            guard await pipelineEnds(pipeline, within: deleteWaitTimeout) else { throw .busy(id) }
             guard entries[id] === entry, entry.handle == nil, !entry.launching else { throw .busy(id) }
         }
         // No suspension point from here to the removal of the entry.
@@ -274,6 +279,24 @@ public actor SessionStore {
     }
 
     private static let logger = Logger(subsystem: "agent-monitor-whip", category: "storage")
+
+    /// Waits until `pipeline` has ended. Returns false if `timeout` passes first. The pipeline is neither cancelled nor
+    /// awaited any further then: the waiting task only ends with the pipeline, so a stuck pipeline does not block the caller.
+    private func pipelineEnds(_ pipeline: Task<Void, Never>, within timeout: Duration) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(continuation)
+            let sleeper = Task {
+                // Cancelled when the pipeline ends first; a cancelled sleep then resumes nothing new.
+                try? await Task.sleep(for: timeout)
+                once.resume(returning: false)
+            }
+            Task {
+                await pipeline.value
+                once.resume(returning: true)
+                sleeper.cancel()
+            }
+        }
+    }
 
     /// The log of a session, read from disk, with the store's current sequence for it.
     public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {
@@ -535,17 +558,23 @@ public actor SessionStore {
 }
 
 /// Resumes a continuation once, whichever of two tasks gets there first.
-private final class ResumeOnce: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Void, Never>?>
+private final class ResumeOnce<Value: Sendable>: Sendable {
+    private let continuation: Mutex<CheckedContinuation<Value, Never>?>
 
-    init(_ continuation: CheckedContinuation<Void, Never>) {
+    init(_ continuation: CheckedContinuation<Value, Never>) {
         self.continuation = Mutex(continuation)
     }
 
-    func resume() {
+    func resume(returning value: Value) {
         continuation.withLock { pending in
-            pending?.resume()
+            pending?.resume(returning: value)
             pending = nil
         }
+    }
+}
+
+extension ResumeOnce where Value == Void {
+    func resume() {
+        resume(returning: ())
     }
 }

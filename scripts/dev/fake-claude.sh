@@ -4,15 +4,19 @@
 # one assistant text and a result. A prompt containing "erlaubnis" first asks for permission (can_use_tool) and
 # waits for the control_response line. Exits 0 on stdin EOF.
 id="11111111-1111-4111-8111-111111111111"
+model="default"
 prev=""
 for arg in "$@"; do
     if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then
         id="$arg"
     fi
+    if [ "$prev" = "--model" ]; then
+        model="$arg"
+    fi
     prev="$arg"
 done
 while IFS= read -r line; do
-    printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"fake\",\"cwd\":\"$PWD\",\"tools\":[],\"permissionMode\":\"default\"}"
+    printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"$model\",\"cwd\":\"$PWD\",\"tools\":[],\"permissionMode\":\"default\"}"
     case "$line" in
         *erlaubnis*)
             printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"fake-req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"tool_use_id\":\"fake-tool-1\",\"input\":{\"command\":\"echo fake\"}}}"

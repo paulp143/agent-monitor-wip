@@ -24,6 +24,9 @@ struct ChatView: View {
                     .font(.title2)
                 Text(snapshot.status.label)
                     .foregroundStyle(.secondary)
+                Text(ModelText.header(stored: snapshot.metadata.model))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 if snapshot.status == .running {
                     Button("Abbrechen") { model.interrupt(snapshot.id) }

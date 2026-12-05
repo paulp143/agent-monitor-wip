@@ -94,7 +94,7 @@ final class AppModel {
     // MARK: - Commands
 
     /// Creates a session in `folder`. Refuses protected folders (Q6). On success the new chat is selected.
-    func createSession(in folder: URL, name: String?) async throws {
+    func createSession(in folder: URL, name: String?, model: ClaudeModel? = nil) async throws {
         let project = Project(directory: folder)
         guard !ProtectedLocations.isProtected(project.path, home: NSHomeDirectory()) else {
             throw UserFacingError(message: "Dieser Ordner ist geschützt. Bitte einen Ordner außerhalb von Schreibtisch, Dokumente und Downloads wählen.")
@@ -104,7 +104,7 @@ final class AppModel {
         }
         await notifier.requestAuthorizationIfNeeded()
         do {
-            selection = try await store.create(project: project, name: name)
+            selection = try await store.create(project: project, name: name, model: model)
         } catch {
             throw UserFacingError(message: Self.message(for: error))
         }

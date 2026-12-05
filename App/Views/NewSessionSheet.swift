@@ -1,3 +1,4 @@
+import AgentMonitorCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,6 +8,8 @@ struct NewSessionSheet: View {
     @Binding var isPresented: Bool
     @State private var folder: URL?
     @State private var name = ""
+    /// nil is the CLI default, which starts without `--model`.
+    @State private var modelChoice: ClaudeModel?
     @State private var error: String?
     @State private var choosingFolder = false
     @State private var starting = false
@@ -23,6 +26,12 @@ struct NewSessionSheet: View {
                 }
             }
             TextField("Name (optional)", text: $name)
+            Picker("Modell", selection: $modelChoice) {
+                Text("Standard (Claude-Einstellung)").tag(nil as ClaudeModel?)
+                ForEach(ClaudeModel.allCases, id: \.self) { model in
+                    Text(ModelText.name(model)).tag(model as ClaudeModel?)
+                }
+            }
             if let error {
                 Text(error).foregroundStyle(.red)
             }
@@ -54,7 +63,7 @@ struct NewSessionSheet: View {
         starting = true
         Task {
             do {
-                try await model.createSession(in: folder, name: name.isEmpty ? nil : name)
+                try await model.createSession(in: folder, name: name.isEmpty ? nil : name, model: modelChoice)
                 isPresented = false
             } catch let failure as UserFacingError {
                 error = failure.message

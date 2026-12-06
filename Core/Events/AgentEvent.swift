@@ -20,6 +20,7 @@ public enum AgentEvent: Sendable, Hashable {
     case stopRequested                         // "stopRequested", data {}
     case processExited(ProcessExit)            // "processExited"
     case launchFailed(LaunchFailure)           // "launchFailed"
+    case modelChanged(ModelChange)             // "modelChanged" (S8); no effect on the status
     /// An error the app itself publishes: a failed log or metadata write (`SessionStore`) or a failed prompt write
     /// (`ClaudeSession`). The only logged store notice is the log-limit marker (`host.logLimitReached`); other host
     /// notices are not logged. The CLI never produces it, so a CLI event can never carry the host origin. Its kind is "hostNotice".
@@ -47,6 +48,7 @@ public enum AgentEvent: Sendable, Hashable {
         case .stopRequested: "stopRequested"
         case .processExited: "processExited"
         case .launchFailed: "launchFailed"
+        case .modelChanged: "modelChanged"
         case .hostNotice: "hostNotice"
         case .unknown: "unknown"
         }
@@ -107,6 +109,7 @@ extension AgentEvent: Codable {
         case .stopRequested: try container.encode(EmptyPayload(), forKey: .data)
         case .processExited(let payload): try container.encode(payload, forKey: .data)
         case .launchFailed(let payload): try container.encode(payload, forKey: .data)
+        case .modelChanged(let payload): try container.encode(payload, forKey: .data)
         case .hostNotice(let payload): try container.encode(payload, forKey: .data)
         case .unknown(let payload): try container.encode(payload, forKey: .data)
         }
@@ -136,6 +139,7 @@ extension AgentEvent: Codable {
             return .stopRequested
         case "processExited": return .processExited(try decoder.decode(ProcessExit.self, from: bytes))
         case "launchFailed": return .launchFailed(try decoder.decode(LaunchFailure.self, from: bytes))
+        case "modelChanged": return .modelChanged(try decoder.decode(ModelChange.self, from: bytes))
         case "hostNotice": return .hostNotice(try decoder.decode(AgentError.self, from: bytes))
         case "unknown": return .unknown(try decoder.decode(UnknownEvent.self, from: bytes))
         default:

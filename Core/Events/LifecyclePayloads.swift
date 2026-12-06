@@ -121,3 +121,15 @@ public struct UnknownEvent: Sendable, Hashable, Codable {
         self.raw = raw
     }
 }
+
+/// A model switch of a session (S8): the model aliases before and after (`ClaudeModel` raw values). `from` is nil if the
+/// session had no stored model (the CLI default).
+public struct ModelChange: Sendable, Hashable, Codable {
+    public let from: String?
+    public let to: String
+
+    public init(from: String?, to: String) {
+        self.from = from
+        self.to = to
+    }
+}

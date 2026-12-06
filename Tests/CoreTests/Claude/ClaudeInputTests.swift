@@ -88,4 +88,15 @@ struct ClaudeInputTests {
             #expect(!line.utf8.contains(0x0A))
         }
     }
+
+    @Test("setModel line shape")
+    func setModelLineShape() throws {
+        let line = try ClaudeInput.setModel(requestId: "amw-model-1", model: "sonnet").line()
+        let expected = JSONValue.object([
+            "type": .string("control_request"),
+            "request_id": .string("amw-model-1"),
+            "request": .object(["subtype": .string("set_model"), "model": .string("sonnet")]),
+        ])
+        #expect(try JSONValue(parsing: Data(line.utf8)) == expected)
+    }
 }

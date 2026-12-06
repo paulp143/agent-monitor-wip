@@ -96,6 +96,9 @@ public struct SessionState: Sendable, Hashable {
             if phase == .launching {
                 phase = .alive
             }
+        case .modelChanged:
+            // A model switch does not change the status (S8).
+            break
         case .stopRequested:
             if phase != .notRunning {
                 phase = .stopping

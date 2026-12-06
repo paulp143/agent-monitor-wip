@@ -58,6 +58,8 @@ public actor SessionStore {
     /// Composes the project instructions of a project again, for a resumed session whose prompt file is missing (D16).
     /// nil: such a session resumes without instructions.
     private let instructionsSource: (@Sendable (Project) -> SessionInstructions?)?
+    /// How long a model switch may wait for the CLI before the model is kept (S8).
+    private let modelSwitchTimeout: Duration
     /// How long an automatic allow may take before the request is returned to the user (D15).
     private let autoAllowTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
@@ -68,7 +70,8 @@ public actor SessionStore {
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
                 now: @escaping @Sendable () -> Date = { Date() },
                 deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil,
-                instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil) {
+                instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil,
+                modelSwitchTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -78,6 +81,7 @@ public actor SessionStore {
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
         self.instructionsSource = instructionsSource
+        self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = .seconds(5)
     }
 
@@ -87,7 +91,8 @@ public actor SessionStore {
          now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
          logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10),
          rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5),
-         instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil) {
+         instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil,
+         modelSwitchTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -97,6 +102,7 @@ public actor SessionStore {
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
         self.instructionsSource = instructionsSource
+        self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = autoAllowTimeout
     }
 
@@ -199,6 +205,63 @@ public actor SessionStore {
             id: id
         )
         return id
+    }
+
+    /// Switches the model of a session (S8). Idle sessions only (`busy` otherwise). Without a process only the stored
+    /// model changes, and the next launch uses it. With a process the CLI confirms the switch first; the model changes
+    /// only then, and `modelChanged` is logged. A refusal or a timeout keeps the model and publishes
+    /// `host.modelSwitchFailed`.
+    public func switchModel(_ id: SessionID, to model: ClaudeModel) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard !entry.launching else { throw .busy(id) }
+        let previous = entry.metadata.model
+        guard previous != model.rawValue else { return }
+        guard let handle = entry.handle else {
+            setStoredModel(model, entry)
+            return
+        }
+        guard snapshot(entry).canSend else { throw .busy(id) }
+        switch await withModelSwitchTimeout(handle, model) {
+        case .success:
+            setStoredModel(model, entry)
+            record(.modelChanged(ModelChange(from: previous, to: model.rawValue)), in: entry)
+        case .failure, nil:
+            publishWarning(.init(message: "The model could not be switched.", code: HostNoticeCode.modelSwitchFailed.rawValue), entry)
+        }
+    }
+
+    /// Stores the model of a session and writes the metadata. A failed write keeps the old model in memory and in the
+    /// file, and publishes `host.metadataWriteFailed`.
+    private func setStoredModel(_ model: ClaudeModel, _ entry: Entry) {
+        let previous = entry.metadata.model
+        entry.metadata.model = model.rawValue
+        do {
+            try MetadataFile.write(entry.metadata, in: directory)
+        } catch {
+            entry.metadata.model = previous
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+            return
+        }
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
+
+    /// The switch of a live process, or `nil` if it does not finish within `modelSwitchTimeout`.
+    private func withModelSwitchTimeout(_ handle: any AgentSessionHandle, _ model: ClaudeModel) async -> Result<String, any Error>? {
+        let timeout = modelSwitchTimeout
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Result<String, any Error>?, Never>) in
+            let once = ResumeOnce(continuation)
+            Task {
+                do {
+                    once.resume(returning: .success(try await handle.setModel(model)))
+                } catch {
+                    once.resume(returning: .failure(error))
+                }
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(returning: nil)
+            }
+        }
     }
 
     /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or

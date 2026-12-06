@@ -43,6 +43,11 @@ struct TranscriptItemView: View {
                                 in: RoundedRectangle(cornerRadius: 10))
                 }
             }
+        case .modelChange(_, let from, let to):
+            Text(Self.modelChangeLabel(from: from, to: to))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
         case .assistant(_, let markdown):
             MarkdownView(markdown: markdown)
         case .thinking(_, let text):
@@ -85,6 +90,15 @@ struct TranscriptItemView: View {
         case .failed: "Fehler im Zug"
         case .interrupted: "Abgebrochen"
         }
+    }
+
+    /// „Modell gewechselt: Haiku → Sonnet“. A missing `from` is the CLI default.
+    static func modelChangeLabel(from: String?, to: String) -> String {
+        let name: (String?) -> String = { raw in
+            guard let raw else { return "Standard" }
+            return ClaudeModel(rawValue: raw).map(ModelText.name) ?? raw
+        }
+        return "Modell gewechselt: \(name(from)) → \(name(to))"
     }
 
     /// „/name arguments“, the label of a skill message.

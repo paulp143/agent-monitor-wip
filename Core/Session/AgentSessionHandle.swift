@@ -21,6 +21,9 @@ public protocol AgentSessionHandle: Sendable {
     /// after the blocklist check. The input is the original input; the resolution is logged as `decidedBy: autoRule`.
     func autoAllow(_ requestId: String, rule: AutoRule) async throws
     func interrupt() async throws
+    /// Switches the model of the live process and returns the model id the CLI reports (S8). Throws if the CLI does
+    /// not confirm the switch in time.
+    func setModel(_ model: ClaudeModel) async throws -> String
     /// Named `stopSession`, not `stop`: `ClaudeSession.stop(_:) -> ProcessExit` already exists and would collide.
     func stopSession() async
 }

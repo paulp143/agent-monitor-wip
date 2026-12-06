@@ -655,6 +655,33 @@ struct ClaudeSessionTests {
         }
         #expect(texts == (0..<100).map { "message \($0)" })
     }
+
+    @Test("setModel returns the model the CLI reports")
+    func setModelReturnsReportedModel() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let reply = #"{"type":"control_response","response":{"subtype":"success","request_id":"amw-model-1","response":{"model":"claude-sonnet-5-5"}}}"#
+        let file = try Fake.writeLines([reply], named: "out.ndjson", in: directory)
+        // Answers only after the request line has arrived, so the reply cannot come before the request is registered.
+        let session = ClaudeSession(process: try Fake.launch("read line; cat \"$1\"; cat >/dev/null", files: [file]), resumedSessionId: nil)
+        session.start()
+        let model = try await session.setModel(.sonnet)
+        #expect(model == "claude-sonnet-5-5")
+        _ = await session.stop()
+    }
+
+    @Test("setModel without a reply fails after the timeout")
+    func setModelWithoutReplyTimesOut() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\" >/dev/null; cat >/dev/null", files: [empty]), resumedSessionId: nil)
+        session.start()
+        await #expect(throws: ClaudeSessionError.modelSwitchFailed) {
+            _ = try await session.setModel(.haiku, timeout: .milliseconds(200))
+        }
+        _ = await session.stop()
+    }
 }
 
 /// Pauses the sender after each stdin write, until `release()`. Lets a test cancel an auto-allow while its write is
@@ -686,3 +713,4 @@ private actor WriteHold {
         }
     }
 }
+

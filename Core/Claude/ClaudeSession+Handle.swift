@@ -3,6 +3,10 @@ import Foundation
 /// The store's view of a `ClaudeSession`. An allow always carries the original input (`updatedInput: nil`) and is
 /// recorded as decided by the user without a rule.
 extension ClaudeSession: AgentSessionHandle {
+    public func setModel(_ model: ClaudeModel) async throws -> String {
+        try await setModel(model, timeout: .seconds(10))
+    }
+
     public func respond(to requestId: String, with decision: UserDecision) async throws {
         let mapped: ClaudeRequestDecision
         switch decision {

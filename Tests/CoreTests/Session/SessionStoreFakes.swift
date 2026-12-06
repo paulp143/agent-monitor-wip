@@ -21,6 +21,8 @@ final class FakeAgentSession: AgentSessionHandle {
         var subscribersAtStart: Int?
         var prompts: [String] = []
     var skills: [SkillUse?] = []
+    var modelSwitches: [ClaudeModel] = []
+    var modelSwitchOutcome: FakeModelSwitch = .reports("claude-x")
         var responses: [Response] = []
         var autoAllows: [AutoAllow] = []
         var interrupts = 0
@@ -46,6 +48,32 @@ final class FakeAgentSession: AgentSessionHandle {
     var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
     var prompts: [String] { state.withLock { $0.prompts } }
     var skills: [SkillUse?] { state.withLock { $0.skills } }
+    var modelSwitches: [ClaudeModel] { state.withLock { $0.modelSwitches } }
+
+    /// How the next `setModel` answers: the model the CLI reports, a failure, or no answer at all.
+    enum FakeModelSwitch: Sendable {
+        case reports(String)
+        case fails
+        case hangs
+    }
+
+    func configureModelSwitch(_ outcome: FakeModelSwitch) {
+        state.withLock { $0.modelSwitchOutcome = outcome }
+    }
+
+    func setModel(_ model: ClaudeModel) async throws -> String {
+        let outcome = state.withLock { state -> FakeModelSwitch in
+            state.modelSwitches.append(model)
+            return state.modelSwitchOutcome
+        }
+        switch outcome {
+        case .reports(let reported): return reported
+        case .fails: throw ClaudeSessionError.modelSwitchFailed
+        case .hangs:
+            try await Task.sleep(for: .seconds(60))
+            throw ClaudeSessionError.modelSwitchFailed
+        }
+    }
     var responses: [Response] { state.withLock { $0.responses } }
     var autoAllows: [AutoAllow] { state.withLock { $0.autoAllows } }
     var interrupts: Int { state.withLock { $0.interrupts } }

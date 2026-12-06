@@ -17,6 +17,8 @@ public enum ClaudeSessionError: Error, Sendable, Hashable {
     /// The automatic allow was cancelled while it was still queued. Nothing was written, and the request is still
     /// pending (S7, D15).
     case cancelled
+    /// The CLI did not confirm a model switch (`set_model`) in time, or refused it (S8).
+    case modelSwitchFailed
 }
 
 /// Decides whether a queued auto-allow may still be written (S7, D15). Cancelling while the job is queued means it
@@ -74,6 +76,9 @@ public final class ClaudeSession: Sendable {
         var mapper = ClaudeEventMapper()
         /// Request ids whose response is queued or being written. A second response for one id is refused.
         var inFlight: Set<String> = []
+var modelSwitchCount = 0
+/// Model switches waiting for the CLI's `control_response`, by request id. Removed before they are resumed.
+var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSessionError>, Never>] = [:]
         var stderrLinesConsumed = 0
         var interruptCount = 0
         var started = false
@@ -277,6 +282,14 @@ public final class ClaudeSession: Sendable {
         }
         events.yield(.processExited(exit))
         events.finish()
+        let pendingSwitches = state.withLock { state -> [CheckedContinuation<Result<String, ClaudeSessionError>, Never>] in
+            let pending = Array(state.pendingModelSwitches.values)
+            state.pendingModelSwitches = [:]
+            return pending
+        }
+        for continuation in pendingSwitches {
+            continuation.resume(returning: .failure(.stdinClosed))
+        }
         let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
             state.finished = true
             let waiters = state.finishWaiters
@@ -294,6 +307,60 @@ public final class ClaudeSession: Sendable {
             for event in mapped {
                 events.yield(event)
             }
+            if let reply = Self.modelSwitchReply(line) {
+                finishModelSwitch(reply.requestId, reply.result)
+            }
+        }
+    }
+
+    /// The reply to a `set_model` request, if `line` is one: the reported model on success, a failure otherwise.
+    static func modelSwitchReply(_ line: ProcessLine) -> (requestId: String, result: Result<String, ClaudeSessionError>)? {
+        guard let value = try? JSONValue(parsing: line.bytes), value["type"]?.stringValue == "control_response",
+              let response = value["response"], let requestId = response["request_id"]?.stringValue,
+              requestId.hasPrefix("amw-model-") else {
+            return nil
+        }
+        if response["subtype"]?.stringValue == "success" {
+            return (requestId, .success(response["response"]?["model"]?.stringValue ?? ""))
+        }
+        return (requestId, .failure(.modelSwitchFailed))
+    }
+
+    /// Resumes the waiting switch `requestId` once. A later call for the same id does nothing.
+    private func finishModelSwitch(_ requestId: String, _ result: Result<String, ClaudeSessionError>) {
+        let continuation = state.withLock { $0.pendingModelSwitches.removeValue(forKey: requestId) }
+        continuation?.resume(returning: result)
+    }
+
+    /// Switches the model of the live process (`set_model`, S8). Returns the model id the CLI reports. Fails with
+    /// `modelSwitchFailed` if the CLI refuses or does not answer within `timeout`.
+    public func setModel(_ model: ClaudeModel, timeout: Duration = .seconds(10)) async throws(ClaudeSessionError) -> String {
+        start()
+        let requestId = state.withLock { state -> String in
+            state.modelSwitchCount += 1
+            return "amw-model-\(state.modelSwitchCount)"
+        }
+        let line: String
+        do {
+            line = try ClaudeInput.setModel(requestId: requestId, model: model.rawValue).line()
+        } catch {
+            throw .encodingFailed
+        }
+        let outcome = await withCheckedContinuation { (continuation: CheckedContinuation<Result<String, ClaudeSessionError>, Never>) in
+            state.withLock { $0.pendingModelSwitches[requestId] = continuation }
+            Task {
+                try? await Task.sleep(for: timeout)
+                self.finishModelSwitch(requestId, .failure(.modelSwitchFailed))
+            }
+            Task {
+                if case .failure(let error) = await self.write(line) {
+                    self.finishModelSwitch(requestId, .failure(error))
+                }
+            }
+        }
+        switch outcome {
+        case .success(let reported): return reported
+        case .failure(let error): throw error
         }
     }
 

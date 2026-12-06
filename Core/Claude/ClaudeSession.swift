@@ -137,7 +137,7 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
     /// Sends a user prompt. Starts the session if it is not started yet, so `processStarted` precedes the
     /// `userMessage`, which is published before the write and therefore precedes Claude's output.
     /// - Throws: `ClaudeSessionError.stdinClosed` or `.writeFailed` if the write fails; a `hostNotice` is published too.
-    public func send(prompt: String, skill: SkillUse? = nil) async throws(ClaudeSessionError) {
+    public func send(prompt: String, skill: SkillUse? = nil, control: ControlOrigin? = nil) async throws(ClaudeSessionError) {
         start()
         let line: String
         do {
@@ -146,7 +146,7 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
             throw .encodingFailed
         }
         state.withLock { $0.mapper.noteUserPrompt() }
-        events.yield(.userMessage(UserMessage(text: prompt, skill: skill)))
+        events.yield(.userMessage(UserMessage(text: prompt, skill: skill, control: control)))
         if case .failure(let error) = await write(line) {
             events.yield(.hostNotice(AgentError(message: "Writing the prompt to Claude failed.", code: HostNoticeCode.stdinWriteFailed.rawValue)))
             throw error

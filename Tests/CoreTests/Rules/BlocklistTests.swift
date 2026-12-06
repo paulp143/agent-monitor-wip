@@ -48,4 +48,16 @@ import Testing
         #expect(Blocklist.draft.match(bash("git -C x push"), relativePath: nil) != nil)
         #expect(Blocklist.draft.match(bash("git status"), relativePath: nil) == nil)
     }
+
+    /// Every call to the control CLI asks, whatever the rules say (D17, R15). The executable is matched by basename.
+    @Test func theSylvrExecutableIsBlocklistedByBasename() {
+        #expect(Blocklist.draft.match(bash("/Applications/Sylvr.app/Contents/MacOS/Sylvr ctl list"), relativePath: nil) != nil)
+        #expect(Blocklist.draft.match(bash("sylvr ctl send abc hi"), relativePath: nil) != nil)
+        #expect(Blocklist.draft.match(bash("ls -la"), relativePath: nil) == nil)
+    }
+
+    @Test func draftVersionIsThree() {
+        #expect(Blocklist.currentDraftVersion == 3)
+        #expect(Blocklist.draft.draftVersion == 3)
+    }
 }

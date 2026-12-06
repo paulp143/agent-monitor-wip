@@ -94,6 +94,28 @@ struct ClaudeSessionTests {
         #expect(echoed == recorded)
     }
 
+    @Test("send with a control origin publishes it on the userMessage and writes the same line")
+    func sendWithControlOriginPublishesAndWrites() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let empty = try Fake.writeLines([], named: "out.ndjson", in: directory)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [empty]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+        let prompt = "Remember the word: kiwi. Reply with ok."
+        let origin = ControlOrigin(callerSession: SessionID())
+        try await session.send(prompt: prompt, skill: nil, control: origin)
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+        let snapshot = events.snapshot
+        #expect(snapshot.contains(.userMessage(UserMessage(text: prompt, control: origin))))
+        // The stdin line is the same as without a control origin: the origin is only a label in the log.
+        let echoed = try #require(try Fake.stderrObjects(snapshot, type: "user").first)
+        let recorded = try #require(try ClaudeFixture.load("resume_1").first { $0.dir == "in" }).line
+        #expect(echoed == recorded)
+    }
+
     @Test("a failed prompt write is a host notice with its host code, not a CLI agentError")
     func failedPromptWritePublishesHostNotice() async throws {
         let directory = try ProcessTestSupport.makeTemporaryDirectory()

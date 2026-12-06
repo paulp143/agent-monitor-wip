@@ -18,6 +18,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 - Before every commit, `scripts/build.sh && scripts/test.sh` must be green. Exception: a deliberately red test commit in the TDD flow when the plan calls for it.
 - The Python capture harness from S0 is independent of the app. Its tests: `python3 -I -m unittest discover -s scripts/capture -p 'test_*.py' -v`.
 - D11 smoke check: `scripts/smoke-spawn.sh` and `CONFIGURATION=Release scripts/smoke-spawn.sh` build the app, check the hardened runtime flag (and no `get-task-allow` in Release) and spawn `/bin/echo` from a copy of the signed bundle via `--spawn-smoke`. Run both before committing changes to signing settings, `Config/`, `App/SpawnSmoke.swift` or `Core/ProcessHosting/`. CI does not run them yet (follow-up on feat/ci).
+- Control guard: `scripts/check-control.sh` (run by `scripts/test.sh`) checks that `Core/Control` opens no network sockets and never answers approvals, changes rules or trust, or deletes; `App/` opens no network listener. Never loosen a pattern to make it pass.
 - Fixture leak check: `scripts/check-fixtures.sh` (run by `scripts/test.sh`) checks `Tests/Fixtures/` for home and temp paths, e-mail addresses, unredacted UUIDs, the private deny list, probe file names and invalid JSON lines. Never loosen a pattern to make it pass.
 
 ## Module layout
@@ -27,6 +28,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
 | `Core/` | `AgentMonitorCore` (framework) | Platform-independent logic: models, protocol parsers, rules, storage. |
 | `Core/Claude/` | `AgentMonitorCore` (framework) | Claude Code adapter: stream-json mapper, stdin encoder, launch argv, session. Spec: `docs/spec/claude-adapter.md`. |
 | `Core/Support/` | `AgentMonitorCore` (framework) | Small Core helpers without a domain meaning (`Broadcast`, event fan-out, credential redaction, protected folders). |
+| `Core/Control/` | `AgentMonitorCore` (framework) | Agent control channel (D17, spec `docs/spec/agent-control.md`): wire protocol, Unix socket server and client, the policy service over `SessionStore`, the `Sylvr ctl` command line, sidebar order of CLI sessions. |
 | `Core/Transcript/` | `AgentMonitorCore` (framework) | Chat model folded from the session log: transcript, line diff, Markdown blocks. |
 | `Core/Persistence/` | `AgentMonitorCore` (framework) | Session storage: directory and lock, JSONL log, metadata file. Rules: `docs/spec/storage.md`. |
 | `App/Model/` | `AgentMonitorWhip` (app) | `AppModel` (view state and commands on `SessionStore`), app environment and data folder. |

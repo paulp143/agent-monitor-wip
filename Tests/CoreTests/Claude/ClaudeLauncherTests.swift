@@ -109,3 +109,31 @@ struct ClaudeLauncherTests {
         #expect(configuration.arguments == s5Arguments + ["--model", "haiku", "--resume", "cli-2"])
     }
 }
+
+extension ClaudeLauncherTests {
+    @Test("launch reports the child pid", .reapsChildProcesses)
+    func launchReportsChildPid() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        // A fake CLI: a shell script that becomes sleep, so the pid of the child stays the pid of the process.
+        let script = directory + "/fake-claude"
+        try "#!/bin/sh\nexec /bin/sleep 5\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        let launcher = ClaudeLauncher(
+            locator: ExecutableLocator(searchDirectories: [], loginShell: nil),
+            baseEnvironment: ProcessTestSupport.environment,
+            account: nil,
+            configuredPath: script
+        )
+        let request = LaunchRequest(
+            project: Project(directory: URL(filePath: directory, directoryHint: .isDirectory)),
+            newCliSessionId: "11111111-1111-4111-8111-111111111111"
+        )
+
+        let launched = try await launcher.launch(request)
+        let pid = try #require(launched.processID)
+        #expect(pid > 0)
+        #expect(ProcessAncestry.chain(from: pid).contains(getpid()))
+        await launched.handle.stopSession()
+    }
+}

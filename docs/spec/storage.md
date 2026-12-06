@@ -111,6 +111,16 @@ app. Checked in the S5 run check (`kill -9` with a running session, then no `fak
 After a crash, the metadata holds the last persisted status. Restore maps it to `stopped` (or keeps `needsYou(crashed)`
 and `needsYou(error)`). Log records written after the last metadata write are still in the log.
 
+## Control channel (D17, P6)
+
+- `<root>/control.sock`: the Unix socket of `Sylvr ctl`, mode 0600, in the 0700 root. It is bound only while the app
+  holds the lock. At start a socket file left by a crash is replaced; a file of another kind at the path is refused and
+  kept. The app removes it on quit, unless a different file has replaced it.
+- The metadata key `control` (optional, format version 1 is unchanged) holds the origin of a session started through the
+  channel: `{"callerSession": "<uuid>"}`, or `{}` when no caller was detected. Absent for sessions started in the UI.
+- Log records: a `userMessage` may carry `control` (the same origin), and a resume through the channel logs the host
+  notice `host.resumedFromControl`. Older versions skip the unknown key.
+
 ## Open points
 
 - The project `CLAUDE.md` is still loaded by the CLI in S5 (S4 run 3). This is documentation only: project settings are

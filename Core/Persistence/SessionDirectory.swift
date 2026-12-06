@@ -7,13 +7,16 @@ import Foundation
 /// and a wider mode is tightened to 0700. The lock fd lives as long as the object, so a second app instance
 /// cannot open the same root while this object exists.
 public final class SessionDirectory: Sendable {
+    /// The root folder, without a trailing slash. The control socket lives here (D17).
+    public let rootURL: URL
     public let sessionsURL: URL
     /// The `launch/` folder (0700): the prompt files of the sessions (S8, D16).
     public let launchURL: URL
     /// The descriptor that holds the flock. Closed in `deinit`, which releases the lock.
     private let lockDescriptor: Int32
 
-    private init(sessionsURL: URL, launchURL: URL, lockDescriptor: Int32) {
+    private init(rootURL: URL, sessionsURL: URL, launchURL: URL, lockDescriptor: Int32) {
+        self.rootURL = rootURL
         self.sessionsURL = sessionsURL
         self.launchURL = launchURL
         self.lockDescriptor = lockDescriptor
@@ -38,6 +41,7 @@ public final class SessionDirectory: Sendable {
         try ensureDirectory(launchPath)
         let descriptor = try lock(rootPath + "/.lock")
         return SessionDirectory(
+            rootURL: URL(filePath: rootPath, directoryHint: .isDirectory),
             sessionsURL: URL(filePath: sessionsPath, directoryHint: .isDirectory),
             launchURL: URL(filePath: launchPath, directoryHint: .isDirectory),
             lockDescriptor: descriptor

@@ -20,7 +20,7 @@ public struct BlocklistEntry: Sendable, Hashable, Codable {
 /// keeps the confirmation and the added entries is `RuleFile`.
 public struct Blocklist: Sendable, Hashable {
     /// Version of the compiled draft. A file confirmed for another version counts as unconfirmed.
-    public static let currentDraftVersion = 2
+    public static let currentDraftVersion = 3
 
     public let draftVersion: Int
     public let entries: [BlocklistEntry]
@@ -148,6 +148,8 @@ public struct Blocklist: Sendable, Hashable {
         // Flags that start an arbitrary program (npx and uvx are listed above)
         bash("rg --pre*"), bash("git grep -O*"), bash("git difftool -x*"), bash("git difftool --extcmd*"),
         bash("tar -I*"), bash("tar --use-compress-program*"), bash("npm exec"), bash("pnpm dlx"), bash("bunx"),
+        // The agent control CLI (D17, R15): every call asks, so a hosted agent cannot use it unseen
+        bash("Sylvr"), bash("sylvr"),
         // Tools without a pattern
         BlocklistEntry(toolName: "WebFetch"), BlocklistEntry(toolName: "WebSearch"),
         BlocklistEntry(toolName: "mcp__*"),

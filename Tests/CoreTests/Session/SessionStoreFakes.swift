@@ -21,6 +21,7 @@ final class FakeAgentSession: AgentSessionHandle {
         var subscribersAtStart: Int?
         var prompts: [String] = []
     var skills: [SkillUse?] = []
+    var controls: [ControlOrigin?] = []
     var modelSwitches: [ClaudeModel] = []
     var modelSwitchOutcome: FakeModelSwitch = .reports("claude-x")
         var responses: [Response] = []
@@ -48,6 +49,7 @@ final class FakeAgentSession: AgentSessionHandle {
     var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
     var prompts: [String] { state.withLock { $0.prompts } }
     var skills: [SkillUse?] { state.withLock { $0.skills } }
+    var controls: [ControlOrigin?] { state.withLock { $0.controls } }
     var modelSwitches: [ClaudeModel] { state.withLock { $0.modelSwitches } }
 
     /// How the next `setModel` answers: the model the CLI reports, a failure, or no answer at all.
@@ -130,16 +132,17 @@ final class FakeAgentSession: AgentSessionHandle {
         }
     }
 
-    func send(prompt: String, skill: SkillUse?) async throws {
+    func send(prompt: String, skill: SkillUse?, control: ControlOrigin?) async throws {
         let error = state.withLock { state -> (any Error)? in
             state.prompts.append(prompt)
             state.skills.append(skill)
+            state.controls.append(control)
             return state.sendError
         }
         if let error { throw error }
-        // As ClaudeSession does, a skill message is published with its label before it is written.
-        if let skill {
-            emit(.userMessage(UserMessage(text: prompt, skill: skill)))
+        // As ClaudeSession does, a skill or control message is published with its label before it is written.
+        if skill != nil || control != nil {
+            emit(.userMessage(UserMessage(text: prompt, skill: skill, control: control)))
         }
     }
 
@@ -226,12 +229,19 @@ final class FakeLauncher: AgentLauncher {
         var requests: [LaunchRequest] = []
         var handles: [FakeAgentSession] = []
         var failure: (any Error)?
+        var processID: pid_t?
     }
 
     private let state = Mutex(State())
 
     var requests: [LaunchRequest] { state.withLock { $0.requests } }
     var handles: [FakeAgentSession] { state.withLock { $0.handles } }
+
+    /// The pid that the next launches report (D17 tests). nil reports no pid.
+    var processIDForNextLaunch: pid_t? {
+        get { state.withLock { $0.processID } }
+        set { state.withLock { $0.processID = newValue } }
+    }
 
     /// The next launch throws `error`.
     func failNextLaunch(with error: any Error = LaunchFailureForTest()) {
@@ -248,8 +258,11 @@ final class FakeLauncher: AgentLauncher {
             throw failure
         }
         let handle = FakeAgentSession()
-        state.withLock { $0.handles.append(handle) }
-        return LaunchedSession(handle: handle, usedFallbackShell: false)
+        let processID = state.withLock { state -> pid_t? in
+            state.handles.append(handle)
+            return state.processID
+        }
+        return LaunchedSession(handle: handle, usedFallbackShell: false, processID: processID)
     }
 }
 

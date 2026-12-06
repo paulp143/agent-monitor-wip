@@ -215,4 +215,12 @@ struct SessionDirectoryTests {
         #expect(lstat(directory.metadataURL(for: id).path(percentEncoded: false), &info) != 0)
         #expect(try Data(contentsOf: target) == Data("keep".utf8))
     }
+
+    @Test("rootURL is the opened root")
+    func rootURLIsOpenedRoot() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let directory = try SessionDirectory.open(root: root)
+        #expect(directory.rootURL.path(percentEncoded: false) == root.path(percentEncoded: false))
+    }
 }

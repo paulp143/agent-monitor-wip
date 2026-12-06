@@ -135,6 +135,7 @@ struct TranscriptTests {
         #expect(HostNoticeCode.allCases.map(\.rawValue) == [
             "host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed", "host.logLimitReached",
             "host.unknownModel", "host.autoRuleFailed", "host.instructionsNotApplied", "host.modelSwitchFailed",
+            "host.resumedFromControl",
         ])
     }
 
@@ -149,5 +150,16 @@ struct TranscriptTests {
         let transcript = fold([.requestResolved(resolution)])
 
         #expect(transcript.items.isEmpty)
+    }
+
+    @Test("a control message keeps its origin")
+    func controlMessageKeepsOrigin() {
+        let transcript = fold([.userMessage(UserMessage(text: "run", control: ControlOrigin()))])
+
+        guard case .user(_, _, _, _, let control) = transcript.items.first else {
+            Issue.record("expected one user item")
+            return
+        }
+        #expect(control == ControlOrigin())
     }
 }

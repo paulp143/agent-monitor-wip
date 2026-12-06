@@ -45,7 +45,7 @@ it has no `.` or `..` and its first component is absent per `lstat(2)`. The resu
 
 ## Blocklist
 
-`Blocklist.draft` is compiled into Core (`draftVersion` 1). It contains the privilege and system commands (`sudo`, `chmod`,
+`Blocklist.draft` is compiled into Core (`draftVersion`, now 3: `Blocklist.currentDraftVersion`). It contains the privilege and system commands (`sudo`, `chmod`,
 `launchctl`, …), the destructive ones (`rm`, `find … -delete`, `git push`, `git clean`, …), the network and remote ones
 (`curl`, `ssh`, `gh`, `brew`, `open`, …), the interpreters that run code (`eval`, `sh`, `python* -c`, `node -e`, `env`,
 `npx`, …), the tools `WebFetch`, `WebSearch` and `mcp__*` (no pattern), and the paths `**/.env*`, `**/*.pem`, `**/id_*` for
@@ -100,6 +100,16 @@ command or an invalid pattern. "Speichern und erlauben" saves the rule, then all
   werden. Bitte selbst entscheiden.") is published, not logged. A late success is still logged; the in-flight guard in
   `ClaudeSession` makes a second answer fail with `requestNotPending`.
 - The marker is cleared by `requestResolved`, `turnEnded` and `processExited`.
+
+## Control turns (D17)
+
+Messages from the control channel (`Sylvr ctl send`) are evaluated like any other turn (Q5 = B). There is no pause and no
+separate rule for them. The protection comes from the blocklist entry `Sylvr`/`sylvr` (R15), which makes every call to the
+CLI ask, and from the project boundary (R16). A rule has only a project or an agent-kind scope, so a rule of the target
+project grants nothing beyond what the caller may do in that project.
+
+Blocklist draft version 3 adds the Bash entries `Sylvr` and `sylvr`. A version 2 confirmation is not valid any more, so the
+user confirms the blocklist once more; until then no auto rule applies.
 
 ## Limits (not solved in S7)
 

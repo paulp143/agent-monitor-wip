@@ -14,8 +14,9 @@ public protocol AgentSessionHandle: Sendable {
     /// A stream of the events from now on. Subscribe before `start()`.
     func subscribe() -> AsyncStream<AgentEvent>
     func start()
-    /// `skill` labels the message in the log (S8); the text is sent as it is.
-    func send(prompt: String, skill: SkillUse?) async throws
+    /// `skill` labels the message in the log (S8); `control` marks a message from the control channel (D17). The text is
+    /// sent as it is in both cases.
+    func send(prompt: String, skill: SkillUse?, control: ControlOrigin?) async throws
     func respond(to requestId: String, with decision: UserDecision) async throws
     /// Answers a permission request with an allow that the app takes on `rule` (D15). Only the session store calls it,
     /// after the blocklist check. The input is the original input; the resolution is logged as `decidedBy: autoRule`.
@@ -29,9 +30,14 @@ public protocol AgentSessionHandle: Sendable {
 }
 
 extension AgentSessionHandle {
-    /// A prompt without a skill label.
+    /// A prompt without a skill label and without a control origin.
     func send(prompt: String) async throws {
-        try await send(prompt: prompt, skill: nil)
+        try await send(prompt: prompt, skill: nil, control: nil)
+    }
+
+    /// A prompt with a skill label, not from the control channel.
+    func send(prompt: String, skill: SkillUse?) async throws {
+        try await send(prompt: prompt, skill: skill, control: nil)
     }
 }
 
@@ -60,10 +66,13 @@ public struct LaunchRequest: Sendable, Hashable {
 public struct LaunchedSession: Sendable {
     public let handle: any AgentSessionHandle
     public let usedFallbackShell: Bool
+    /// The pid of the started process, when the launcher knows it (D17: session lookup for the control channel).
+    public let processID: pid_t?
 
-    public init(handle: any AgentSessionHandle, usedFallbackShell: Bool) {
+    public init(handle: any AgentSessionHandle, usedFallbackShell: Bool, processID: pid_t? = nil) {
         self.handle = handle
         self.usedFallbackShell = usedFallbackShell
+        self.processID = processID
     }
 }
 

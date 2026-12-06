@@ -48,6 +48,8 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
     /// The trust digest approved when the session was created. Resume passes the prompt file only if a recomposed
     /// text has this digest (D16).
     public var instructionsDigest: String?
+    /// Set when the session was started through the control channel (D17). Absent for sessions started in the UI.
+    public var control: ControlOrigin?
     public var status: SessionStatus
     public let createdAt: Date
     public var updatedAt: Date
@@ -56,7 +58,7 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
     public init(id: SessionID = SessionID(), name: String? = nil, project: Project, agentKind: AgentKind,
                 cliSessionId: String? = nil, pendingCliSessionId: String? = nil, model: String? = nil,
                 status: SessionStatus = .starting, createdAt: Date, updatedAt: Date? = nil,
-                usesProjectInstructions: Bool? = nil, instructionsDigest: String? = nil) {
+                usesProjectInstructions: Bool? = nil, instructionsDigest: String? = nil, control: ControlOrigin? = nil) {
         self.formatVersion = Self.currentFormatVersion
         self.id = id
         self.name = name ?? project.displayName
@@ -67,6 +69,7 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
         self.model = model
         self.usesProjectInstructions = usesProjectInstructions
         self.instructionsDigest = instructionsDigest
+        self.control = control
         self.status = status
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
@@ -85,5 +88,6 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
     /// Stable keys (D6). Evolution rule: new fields only as optionals, renames keep the old key via CodingKeys.
     private enum CodingKeys: String, CodingKey {
         case formatVersion, id, name, project, agentKind, cliSessionId, pendingCliSessionId, model, status, createdAt, updatedAt
+        case usesProjectInstructions, instructionsDigest, control
     }
 }

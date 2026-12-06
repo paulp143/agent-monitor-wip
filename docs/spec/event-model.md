@@ -36,7 +36,7 @@ One record is one line in `<session-id>.jsonl` (D6):
 | kind | payload | origin |
 |---|---|---|
 | `sessionInfo` | `SessionInfo` | agent, once per turn |
-| `userMessage` | `UserMessage` (`isSynthetic`, optional `skill`: `SkillUse { name, arguments }`, S8) | user, or the CLI (synthetic) |
+| `userMessage` | `UserMessage` (`isSynthetic`, optional `skill`: `SkillUse { name, arguments }`, S8, optional `control`: `ControlOrigin { callerSession }`, D17) | user, the CLI (synthetic), or the control channel (`control` set) |
 | `assistantText` | `AssistantText` | agent |
 | `thinking` | `Thinking` (text may be empty) | agent |
 | `toolCall` | `ToolCall` (with `edits`) | agent |

@@ -14,8 +14,10 @@ struct SessionSidebar: View {
         List(selection: $model.selection) {
             ForEach(model.groups) { group in
                 Section {
-                    ForEach(group.sessions) { snapshot in
-                        SessionRow(snapshot: snapshot)
+                    ForEach(SessionHierarchy.ordered(group.sessions), id: \.snapshot.id) { node in
+                        let snapshot = node.snapshot
+                        SessionRow(snapshot: snapshot, parentName: node.parentName)
+                            .padding(.leading, CGFloat(node.depth) * 16)
                             .tag(snapshot.id)
                             .contextMenu {
                                 Button("Umbenennen") {

@@ -35,6 +35,12 @@ public actor SessionStore {
         /// Request ids that an automatic allow (D15) is answering. They are left out of the status, the snapshot and
         /// the metadata until the request is resolved, the turn ends or the process exits.
         var autoResolving: Set<String> = []
+        /// The pid of the live process, nil when none runs. Used to find the session of a caller (D17).
+        var processID: pid_t?
+        /// Set synchronously when a message is accepted, until the turn ends, the process exits or the launch fails.
+        /// `canSend` alone lags behind: the status changes only when the `userMessage` event is ingested, so a second
+        /// send that arrives in between would otherwise join the first turn.
+        var turnPending = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -159,7 +165,8 @@ public actor SessionStore {
     /// With `instructions`, the prompt file is written first (0600, `launch/<id>.md`) and passed on every launch of the
     /// session (S8, D16); if the file cannot be written, nothing is launched.
     public func create(project: Project, name: String?, model: ClaudeModel? = nil,
-                       instructions: SessionInstructions? = nil) async throws(SessionStoreError) -> SessionID {
+                       instructions: SessionInstructions? = nil,
+                       control: ControlOrigin? = nil) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
         let pending = UUID().uuidString.lowercased()
         let metadata = SessionMetadata(
@@ -172,7 +179,8 @@ public actor SessionStore {
             status: .starting,
             createdAt: clock(),
             usesProjectInstructions: instructions == nil ? nil : true,
-            instructionsDigest: instructions?.digest
+            instructionsDigest: instructions?.digest,
+            control: control
         )
         let log: SessionLogWriter
         do {
@@ -268,10 +276,44 @@ public actor SessionStore {
 
     /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or
     /// `--session-id` with the pending id if the CLI never reported one). Refused with `busy` unless `canSend`.
-    /// `skill` labels the message in the log (S8); `prompt` is sent as it is.
-    public func send(_ prompt: String, skill: SkillUse? = nil, to id: SessionID) async throws(SessionStoreError) {
+    /// `skill` labels the message in the log (S8); `control` marks a message from the control channel (D17). `prompt`
+    /// is sent as it is. A control message that resumes a stopped session is preceded by a logged notice.
+    public func send(_ prompt: String, skill: SkillUse? = nil, control: ControlOrigin? = nil,
+                     to id: SessionID) async throws(SessionStoreError) {
+        let wasLive = entries[id]?.handle != nil
         let handle = try await liveHandle(for: id)
-        try await forward { try await handle.send(prompt: prompt, skill: skill) }
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        // No suspension between the check in `liveHandle` and this mark: a concurrent send is refused from here on.
+        entry.turnPending = true
+        if control != nil, !wasLive {
+            record(.hostNotice(AgentError(
+                message: "Die Session war gestoppt und wurde über die CLI fortgesetzt.",
+                code: HostNoticeCode.resumedFromControl.rawValue)), in: entry)
+        }
+        do {
+            try await forward { try await handle.send(prompt: prompt, skill: skill, control: control) }
+        } catch {
+            entry.turnPending = false
+            throw error
+        }
+    }
+
+    /// The live session whose process has one of the given pids, if any (D17: who made a control call).
+    public func session(forAnyProcessIn pids: [pid_t]) -> SessionID? {
+        entries.values.first { entry in
+            guard entry.handle != nil, let processID = entry.processID else { return false }
+            return pids.contains(processID)
+        }?.metadata.id
+    }
+
+    /// The snapshots of all sessions of this store, ordered by creation time and then by id (D17, `list`).
+    public func snapshots() -> [SessionSnapshot] {
+        entries.values.map { snapshot($0) }.sorted { lhs, rhs in
+            if lhs.metadata.createdAt != rhs.metadata.createdAt {
+                return lhs.metadata.createdAt < rhs.metadata.createdAt
+            }
+            return lhs.id.description < rhs.id.description
+        }
     }
 
     /// Answers a pending request. A request that is no longer pending gives `agent` with a message; the state
@@ -424,7 +466,7 @@ public actor SessionStore {
     private func liveHandle(for id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         if let handle = entry.handle {
-            guard snapshot(entry).canSend else { throw .busy(id) }
+            guard snapshot(entry).canSend, !entry.turnPending else { throw .busy(id) }
             return handle
         }
         return try await startProcess(id)
@@ -519,6 +561,7 @@ public actor SessionStore {
         entry.generation += 1
         let generation = entry.generation
         entry.handle = launched.handle
+        entry.processID = launched.processID
         entry.usedFallbackShell = launched.usedFallbackShell
         // Subscribe before start, so that no event of the process is lost.
         let events = launched.handle.subscribe()
@@ -626,13 +669,15 @@ public actor SessionStore {
         switch event {
         case .requestResolved(let resolution):
             entry.autoResolving.remove(resolution.requestId)
-        case .turnEnded, .processExited:
+        case .turnEnded, .processExited, .launchFailed:
             entry.autoResolving.removeAll()
+            entry.turnPending = false
         default:
             break
         }
         if case .processExited = event {
             entry.handle = nil
+            entry.processID = nil
         }
         let movesPendingId: Bool
         if case .sessionInfo(let info) = event {

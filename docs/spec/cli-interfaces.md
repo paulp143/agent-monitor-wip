@@ -3,6 +3,40 @@
 The command lines and line formats of the agent CLIs that the app hosts. Source: the S0 verification in
 `docs/research/s0-findings.md` (raw captures are not committed). The Claude mapping is in `docs/spec/claude-adapter.md`.
 
+## Sylvr control CLI (`Sylvr ctl`, D17)
+
+The app's own command line for agents. It talks to the running app over the control socket. The full contract is in
+[agent-control.md](agent-control.md).
+
+Location: `/Applications/Sylvr.app/Contents/MacOS/Sylvr ctl …`. An optional symlink for shorter calls:
+`ln -s /Applications/Sylvr.app/Contents/MacOS/Sylvr ~/.local/bin/sylvr` (the app installs nothing itself). The name
+`sylvr` is on the blocklist, so every call from a hosted agent asks (R15).
+
+```
+Sylvr ctl [--data-root <path>]   (Debug builds only)
+  list
+  start <project-dir> [--name <name>] [--model opus|sonnet|haiku]
+  read  <session-id> [--tail <1…1000>] [--all]
+  send  <session-id> (<text> | -)      "-" reads the text from stdin
+  help
+```
+
+- stdout holds exactly one JSON envelope line, except `help`, which prints the usage text.
+- `read` returns the conversation by default, assistant text included; `--all` adds thinking and stderr.
+- A usage error prints the usage to stderr and a `badRequest` envelope to stdout, with exit 2.
+- Exit 1 with `timeout` on `start` does not mean the session was not created. Run `list` before you start again.
+- Exit codes: 0 ok, 1 internal or timeout, 2 invalid request, 3 app not running, 4 unknown session, 5 busy or not
+  resumable, 6 refused by policy.
+
+Example:
+
+```bash
+SYLVR=/Applications/Sylvr.app/Contents/MacOS/Sylvr
+$SYLVR ctl list
+$SYLVR ctl send 3f0c0e4a-0000-4000-8000-000000000001 "Run the tests and report."
+$SYLVR ctl read 3f0c0e4a-0000-4000-8000-000000000001 --tail 20
+```
+
 ## Claude Code
 
 Recorded with claude 2.1.318 (Claude Code), model `claude-haiku-5-5`.

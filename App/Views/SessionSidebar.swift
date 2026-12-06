@@ -47,13 +47,16 @@ struct SessionSidebar: View {
             ProjectSettingsSheet(model: model, project: project)
         }
         .safeAreaInset(edge: .bottom) {
-            if let notice = RestoreNoticeText.skipped(count: model.skippedOnRestore) {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                if let notice = RestoreNoticeText.skipped(count: model.skippedOnRestore) {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                UsageFooter(usage: model.usage)
             }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationSplitViewColumnWidth(min: 220, ideal: 260)
         .toolbar {

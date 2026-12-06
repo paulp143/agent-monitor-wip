@@ -10,6 +10,8 @@ struct SylvrApp: App {
     init() {
         // D11 smoke check (`--spawn-smoke`): exits before any UI appears; no effect otherwise.
         SpawnSmoke.runIfRequested()
+        // Agent control CLI (D17): `Sylvr ctl …` exits here, before the lock and the model are set up.
+        ControlCommand.runIfRequested()
         _model = State(initialValue: AppModel(environment: AppEnvironment.current()))
     }
 

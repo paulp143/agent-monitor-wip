@@ -66,10 +66,13 @@ public struct LaunchRequest: Sendable, Hashable {
 public struct LaunchedSession: Sendable {
     public let handle: any AgentSessionHandle
     public let usedFallbackShell: Bool
+    /// The pid of the started process, when the launcher knows it (D17: session lookup for the control channel).
+    public let processID: pid_t?
 
-    public init(handle: any AgentSessionHandle, usedFallbackShell: Bool) {
+    public init(handle: any AgentSessionHandle, usedFallbackShell: Bool, processID: pid_t? = nil) {
         self.handle = handle
         self.usedFallbackShell = usedFallbackShell
+        self.processID = processID
     }
 }
 

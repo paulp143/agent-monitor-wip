@@ -229,12 +229,19 @@ final class FakeLauncher: AgentLauncher {
         var requests: [LaunchRequest] = []
         var handles: [FakeAgentSession] = []
         var failure: (any Error)?
+        var processID: pid_t?
     }
 
     private let state = Mutex(State())
 
     var requests: [LaunchRequest] { state.withLock { $0.requests } }
     var handles: [FakeAgentSession] { state.withLock { $0.handles } }
+
+    /// The pid that the next launches report (D17 tests). nil reports no pid.
+    var processIDForNextLaunch: pid_t? {
+        get { state.withLock { $0.processID } }
+        set { state.withLock { $0.processID = newValue } }
+    }
 
     /// The next launch throws `error`.
     func failNextLaunch(with error: any Error = LaunchFailureForTest()) {
@@ -251,8 +258,11 @@ final class FakeLauncher: AgentLauncher {
             throw failure
         }
         let handle = FakeAgentSession()
-        state.withLock { $0.handles.append(handle) }
-        return LaunchedSession(handle: handle, usedFallbackShell: false)
+        let processID = state.withLock { state -> pid_t? in
+            state.handles.append(handle)
+            return state.processID
+        }
+        return LaunchedSession(handle: handle, usedFallbackShell: false, processID: processID)
     }
 }
 

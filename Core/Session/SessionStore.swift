@@ -35,6 +35,8 @@ public actor SessionStore {
         /// Request ids that an automatic allow (D15) is answering. They are left out of the status, the snapshot and
         /// the metadata until the request is resolved, the turn ends or the process exits.
         var autoResolving: Set<String> = []
+        /// The pid of the live process, nil when none runs. Used to find the session of a caller (D17).
+        var processID: pid_t?
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -282,6 +284,14 @@ public actor SessionStore {
                 code: HostNoticeCode.resumedFromControl.rawValue)), in: entry)
         }
         try await forward { try await handle.send(prompt: prompt, skill: skill, control: control) }
+    }
+
+    /// The live session whose process has one of the given pids, if any (D17: who made a control call).
+    public func session(forAnyProcessIn pids: [pid_t]) -> SessionID? {
+        entries.values.first { entry in
+            guard entry.handle != nil, let processID = entry.processID else { return false }
+            return pids.contains(processID)
+        }?.metadata.id
     }
 
     /// The snapshots of all sessions of this store, ordered by creation time and then by id (D17, `list`).
@@ -539,6 +549,7 @@ public actor SessionStore {
         entry.generation += 1
         let generation = entry.generation
         entry.handle = launched.handle
+        entry.processID = launched.processID
         entry.usedFallbackShell = launched.usedFallbackShell
         // Subscribe before start, so that no event of the process is lost.
         let events = launched.handle.subscribe()
@@ -653,6 +664,7 @@ public actor SessionStore {
         }
         if case .processExited = event {
             entry.handle = nil
+            entry.processID = nil
         }
         let movesPendingId: Bool
         if case .sessionInfo(let info) = event {

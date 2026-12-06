@@ -146,6 +146,31 @@ struct SessionStoreControlTests {
         #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
     }
 
+    @Test("a session is found by the pid of its process")
+    func sessionFoundByProcessPid() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+
+        #expect(await fixture.store.session(forAnyProcessIn: [4242]) == id)
+        #expect(await fixture.store.session(forAnyProcessIn: [999]) == nil)
+    }
+
+    @Test("a stopped session is not found by its old pid")
+    func stoppedSessionNotFoundByOldPid() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try exitFirstProcess(fixture)
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { isProcessExit($0.event) }
+        }
+
+        #expect(await fixture.store.session(forAnyProcessIn: [4242]) == nil)
+    }
+
     @Test("create with a control origin stores it in the metadata")
     func createStoresOrigin() async throws {
         let fixture = try makeFixture()

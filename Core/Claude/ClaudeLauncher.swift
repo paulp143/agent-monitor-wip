@@ -54,6 +54,6 @@ public struct ClaudeLauncher: AgentLauncher {
         let configuration = Self.configuration(for: request, executablePath: location.path, environment: environment)
         let process = try ChildProcess.launch(configuration)
         let session = ClaudeSession(process: process, resumedSessionId: request.resumeCliSessionId)
-        return LaunchedSession(handle: session, usedFallbackShell: location.usedFallbackShell)
+        return LaunchedSession(handle: session, usedFallbackShell: location.usedFallbackShell, processID: process.pid)
     }
 }

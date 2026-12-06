@@ -368,4 +368,141 @@ struct SessionControlServiceTests {
 
         #expect(failureCode(response) == .crossProject)
     }
+
+    // MARK: - send
+
+    private func sent(_ response: ControlResponse) -> Bool? {
+        if case .ok(.sent(_, let resumed)) = response { return resumed }
+        return nil
+    }
+
+    /// Waits until the snapshot of the session satisfies `condition`, for at most about five seconds.
+    private func waitForSnapshot(_ fixture: Fixture, _ id: SessionID, _ condition: (SessionSnapshot) -> Bool) async throws {
+        for _ in 0..<500 {
+            if let snapshot = await fixture.store.snapshots().first(where: { $0.id == id }), condition(snapshot) { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test("send to an unknown session is unknownSession")
+    func sendUnknown() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let response = await fixture.service.handle(.send(ControlSend(session: SessionID(), text: "hi")), from: peer())
+
+        #expect(failureCode(response) == .unknownSession)
+    }
+
+    @Test("send while a permission is pending is sessionBusy, and nothing is answered")
+    func sendWhilePendingIsBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.permissionRequest(PermissionRequest(
+            id: "p1", toolName: "Bash", toolCallId: "t-p1", input: ["command": .string("rm -rf /")])))
+        try await waitForSnapshot(fixture, id) { !$0.pendingRequests.isEmpty }
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: "hi")), from: peer())
+
+        #expect(failureCode(response) == .sessionBusy)
+        #expect(fake.responses.isEmpty)
+        #expect(fake.autoAllows.isEmpty)
+    }
+
+    @Test("send to a stopped session resumes it")
+    func sendResumes() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+        let first = try #require(fixture.launcher.handles.first)
+        first.emit(.processExited(ProcessExit(termination: .exited(code: 0), stopRequested: false, stopStage: nil)))
+        try await waitForSnapshot(fixture, id) { !$0.hasLiveProcess }
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: "hi")), from: peer())
+
+        #expect(sent(response) == true)
+        #expect(fixture.launcher.handles.count == 2)
+    }
+
+    @Test("a slash text is sent unchanged without a skill")
+    func slashTextUnchanged() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: "/review a.swift")), from: peer())
+
+        #expect(sent(response) == false)
+        #expect(fake.prompts == ["/review a.swift"])
+        #expect(fake.skills == [nil])
+    }
+
+    @Test("text over 64 KiB is refused")
+    func textTooLongRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+        let text = String(repeating: "a", count: ControlProtocol.maxTextBytes + 1)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: text)), from: peer())
+
+        #expect(failureCode(response) == .textTooLong)
+    }
+
+    @Test("empty text is refused")
+    func emptyTextRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: "  \n ")), from: peer())
+
+        #expect(failureCode(response) == .emptyText)
+    }
+
+    @Test("a session cannot send to itself")
+    func sessionCannotSendToItself() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: id, text: "hi")), from: peer(pid: 4242))
+
+        #expect(failureCode(response) == .selfTarget)
+    }
+
+    @Test("a send from another session of the same project carries callerSession")
+    func sendFromSiblingCarriesCaller() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        fixture.launcher.processIDForNextLaunch = 4242
+        let caller = try await fixture.store.create(project: project, name: nil)
+        fixture.launcher.processIDForNextLaunch = 5151
+        let target = try await fixture.store.create(project: project, name: nil)
+        let fake = try #require(fixture.launcher.handles.last)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: target, text: "hi")), from: peer(pid: 4242))
+
+        #expect(sent(response) == false)
+        #expect(fake.controls == [ControlOrigin(callerSession: caller)])
+    }
+
+    @Test("a hosted caller cannot send to another project")
+    func hostedCallerCannotSendElsewhere() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        _ = try await fixture.store.create(project: try makeProject(fixture, "a"), name: nil)
+        fixture.launcher.processIDForNextLaunch = 5151
+        let other = try await fixture.store.create(project: try makeProject(fixture, "b"), name: nil)
+
+        let response = await fixture.service.handle(.send(ControlSend(session: other, text: "hi")), from: peer(pid: 4242))
+
+        #expect(failureCode(response) == .crossProject)
+    }
 }

@@ -51,8 +51,8 @@ public final class SessionControlService: ControlHandler {
                 return .ok(try await readRecords(read, from: peer))
             case .start(let start):
                 return .ok(try await startSession(start, from: peer))
-            case .send:
-                throw ControlError(.internalError, "This command is not implemented yet.")
+            case .send(let send):
+                return .ok(try await sendMessage(send, from: peer))
             }
         } catch {
             return .failure(error)
@@ -119,6 +119,51 @@ public final class SessionControlService: ControlHandler {
             throw ControlError(.internalError, "The new session is not listed.")
         }
         return .started(session: ControlSessionSummary(snapshot: snapshot), instructions: use)
+    }
+
+    /// Sends a message as the user would type it in the composer, without skill expansion (R8). A stopped session is
+    /// resumed; a session that cannot take input right now is busy (R14). The caller is labelled, not trusted (R7).
+    private func sendMessage(_ send: ControlSend, from peer: ControlPeer) async throws(ControlError) -> ControlResult {
+        guard !send.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ControlError(.emptyText, "The message is empty.")
+        }
+        guard send.text.utf8.count <= ControlProtocol.maxTextBytes else {
+            throw ControlError(.textTooLong, "The message is larger than \(ControlProtocol.maxTextBytes) bytes.")
+        }
+        let caller = await callerScope(of: peer)
+        guard let snapshot = await store.snapshots().first(where: { $0.id == send.session }) else {
+            throw ControlError(.unknownSession, "No session with this id.")
+        }
+        if caller.session == send.session {
+            throw ControlError(.selfTarget, "A session cannot send a message to itself.")
+        }
+        guard mayAccess(project: snapshot.metadata.project.path, from: caller) else {
+            throw ControlError(.crossProject, "A hosted agent can only message sessions of its own project.")
+        }
+        try checkCanTakeInput(snapshot)
+        do {
+            try await store.send(send.text, skill: nil, control: ControlOrigin(callerSession: caller.session), to: send.session)
+        } catch {
+            throw Self.controlError(for: error)
+        }
+        return .sent(session: send.session, resumed: !snapshot.hasLiveProcess)
+    }
+
+    /// The busy rules of `send`, checked on the snapshot. A pending request and a running turn block the message; a
+    /// stopped session is resumed by the store, and only a session without any CLI id is refused.
+    private func checkCanTakeInput(_ snapshot: SessionSnapshot) throws(ControlError) {
+        let busy = ControlError(.sessionBusy, "The session is busy. Wait until it is idle and try again.")
+        guard snapshot.pendingRequests.isEmpty else { throw busy }
+        switch snapshot.status {
+        case .starting, .idle, .needsYou(.turnEnded):
+            return
+        case .running, .stopping, .needsYou(.permission), .needsYou(.question):
+            throw busy
+        case .stopped, .needsYou(.crashed), .needsYou(.error):
+            guard snapshot.canSend else {
+                throw ControlError(.notResumable, "The session has no CLI id and cannot be resumed.")
+            }
+        }
     }
 
     /// An absolute path to an existing folder, canonical (D10), outside the protected folders and the data root (R12).

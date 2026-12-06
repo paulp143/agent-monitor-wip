@@ -17,11 +17,14 @@ public struct ProjectConfig: Sendable, Equatable {
     public var contextFiles: [ContextFile]
     /// Problems with the folder, as reason codes. A problem never adds content.
     public var issues: [ProjectConfigIssue]
+    /// The folders of `.sylvr/skills/` with their outcome (S8 §4).
+    public var skills: [SkillStatus]
 
-    public init(instructions: String?, contextFiles: [ContextFile], issues: [ProjectConfigIssue]) {
+    public init(instructions: String?, contextFiles: [ContextFile], issues: [ProjectConfigIssue], skills: [SkillStatus] = []) {
         self.instructions = instructions
         self.contextFiles = contextFiles
         self.issues = issues
+        self.skills = skills
     }
 
     /// Bytes of the context files that are passed on.
@@ -38,6 +41,7 @@ public struct ProjectConfig: Sendable, Equatable {
     /// then read through `ProjectFileReader`. Files are taken in list order until the budget is used; a file that does
     /// not fit the rest is skipped whole.
     public static func load(_ project: Project, blocklist: Blocklist) -> ProjectConfig {
+        let skills = SkillParser.discover(in: project)
         var issues: [ProjectConfigIssue] = []
         var instructions: String?
         switch ProjectFileReader.read(".sylvr/instructions.md", in: project, limit: instructionsLimit) {
@@ -53,13 +57,13 @@ public struct ProjectConfig: Sendable, Equatable {
         switch ProjectFileReader.read(".sylvr/context.json", in: project, limit: contextListLimit) {
         case .success(let json):
             guard let list = decodeContextList(json) else {
-                return ProjectConfig(instructions: instructions, contextFiles: [], issues: issues + [.contextListCorrupt])
+                return ProjectConfig(instructions: instructions, contextFiles: [], issues: issues + [.contextListCorrupt], skills: skills)
             }
             entries = list
         case .failure(.notFound):
             entries = []
         case .failure(let refusal):
-            return ProjectConfig(instructions: instructions, contextFiles: [], issues: issues + [.contextListRefused(refusal)])
+            return ProjectConfig(instructions: instructions, contextFiles: [], issues: issues + [.contextListRefused(refusal)], skills: skills)
         }
 
         var remaining = contextBudget
@@ -82,7 +86,7 @@ public struct ProjectConfig: Sendable, Equatable {
                 return ContextFile(path: relative, status: .skipped(.refused(refusal)))
             }
         }
-        return ProjectConfig(instructions: instructions, contextFiles: contextFiles, issues: issues)
+        return ProjectConfig(instructions: instructions, contextFiles: contextFiles, issues: issues, skills: skills)
     }
 
     /// The `files` of a `context.json` with the accepted version, or `nil` if the document is not usable.

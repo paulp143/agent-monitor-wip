@@ -135,6 +135,7 @@ struct TranscriptTests {
         #expect(HostNoticeCode.allCases.map(\.rawValue) == [
             "host.launchFailed", "host.logWriteFailed", "host.metadataWriteFailed", "host.stdinWriteFailed", "host.logLimitReached",
             "host.unknownModel", "host.autoRuleFailed", "host.instructionsNotApplied", "host.modelSwitchFailed",
+            "host.resumedFromControl",
         ])
     }
 

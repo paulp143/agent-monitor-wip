@@ -23,4 +23,6 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case instructionsNotApplied = "host.instructionsNotApplied"
     /// The model of a running session could not be switched; the session keeps its model (S8).
     case modelSwitchFailed = "host.modelSwitchFailed"
+    /// A control-channel message resumed a stopped session; the notice is logged before the message (D17).
+    case resumedFromControl = "host.resumedFromControl"
 }

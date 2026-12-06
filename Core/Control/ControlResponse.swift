@@ -29,7 +29,7 @@ public struct ControlSessionSummary: Sendable, Hashable, Codable {
         self.model = metadata.model
         self.createdAt = metadata.createdAt
         self.updatedAt = metadata.updatedAt
-        self.control = nil
+        self.control = metadata.control
     }
 }
 

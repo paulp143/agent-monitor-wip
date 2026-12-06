@@ -8,6 +8,7 @@ import Testing
 struct ClaudeMapperFixtureTests {
     /// Event kinds per recording, in file order. stdout and stderr interleave as recorded.
     static let expectedKinds: [String: [String]] = [
+        "append_prompt": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
         "ask_user": ["sessionInfo", "toolCall", "question", "rateLimit", "toolResult", "assistantText", "turnEnded"],
         "cancel": [
             "sessionInfo", "unknown", "unknown", "unknown", "unknown", "unknown", "assistantText",
@@ -23,6 +24,7 @@ struct ClaudeMapperFixtureTests {
         "permission_deny": ["sessionInfo", "toolCall", "permissionRequest", "rateLimit", "toolResult", "assistantText", "turnEnded"],
         "resume_1": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
         "resume_2": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
+        "set_model": ["unknown", "unknown", "sessionInfo", "assistantText", "turnEnded"],
         "text": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
         "thinking": ["sessionInfo", "unknown", "unknown", "thinking", "assistantText", "rateLimit", "turnEnded"],
         "todo": [
@@ -36,8 +38,9 @@ struct ClaudeMapperFixtureTests {
     ]
 
     /// Types that may map to unknown in the recordings. Anything else is a gap in the mapping.
+    /// `user` is the replayed `/model` switch (string content, set_model recording).
     static let allowedUnknownTypes: Set<String> = [
-        "system/status", "system/thinking_tokens", "stream_event", "control_response",
+        "system/status", "system/thinking_tokens", "stream_event", "control_response", "user",
     ]
 
     /// Maps one recording in file order. The `in` lines drive the same flags the session sets: an interrupt
@@ -72,7 +75,7 @@ struct ClaudeMapperFixtureTests {
         #expect(try Self.map(scenario).map(\.kind) == expected)
     }
 
-    @Test("the golden table covers exactly the fourteen recordings")
+    @Test("the golden table covers exactly the sixteen recordings")
     func goldenTableIsComplete() {
         #expect(Set(Self.expectedKinds.keys) == Set(ClaudeFixture.scenarioNames))
     }

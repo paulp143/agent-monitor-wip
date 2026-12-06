@@ -263,7 +263,8 @@ public struct ClaudeEventMapper: Sendable {
 
     private mutating func mapUser(_ value: JSONValue) -> [AgentEvent] {
         let parent = value["parent_tool_use_id"]?.stringValue
-        let blocks = value["message"]?["content"]?.arrayValue ?? []
+        // A string content (e.g. the replayed `/model` switch) has no blocks: it is kept as unknown, not dropped.
+        guard let blocks = value["message"]?["content"]?.arrayValue else { return [unknown(value)] }
         // Details are attached only when the line holds exactly one tool result.
         let toolResultCount = blocks.filter { $0["type"]?.stringValue == "tool_result" }.count
         var events: [AgentEvent] = []

@@ -325,4 +325,19 @@ struct ClaudeEventMapperTests {
         let answer = try #require(Self.toolResults(try Self.stdoutEvents("ask_user")).first)
         #expect(answer.details?["answers"] != nil)
     }
+
+    @Test("a user line with string content is unknown, not dropped")
+    func userLineWithStringContentIsUnknown() throws {
+        // Recorded after set_model: the CLI replays the switch as a user line whose content is a string.
+        var mapper = ClaudeEventMapper()
+        let line = #"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to sonnet</local-command-stdout>"},"isReplay":true}"#
+        let events = mapper.map(stdout: ProcessLine(bytes: Data(line.utf8)))
+        #expect(events.count == 1)
+        let event = try #require(events.first)
+        guard case .unknown(let unknown) = event else {
+            Issue.record("expected unknown, got \(event)")
+            return
+        }
+        #expect(unknown.type == "user")
+    }
 }

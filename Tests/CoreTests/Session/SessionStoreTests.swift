@@ -1226,4 +1226,234 @@ struct SessionStoreTests {
         }
         #expect(fake.autoAllows.isEmpty)
     }
+
+    // MARK: - Project instructions (S8, D16)
+
+    /// A store whose resume recomposes the instructions with `digest`; `instructionsDigest` of the session is `digest-a`.
+    private func makeInstructionsFixture(recomposedDigest: String) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            instructionsSource: { _ in SessionInstructions(text: "Neu.", digest: recomposedDigest) }
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: Project(directory: root)
+        )
+    }
+
+    private func promptPath(_ fixture: Fixture, _ id: SessionID) -> String {
+        fixture.directory.promptFileURL(for: id).path(percentEncoded: false)
+    }
+
+    @Test("create writes a 0600 prompt file and passes its path")
+    func createWritesPromptFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "Antworte knapp.")
+        #expect(try StorageTestSupport.permissions(of: path) == 0o600)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == path)
+    }
+
+    @Test("resume passes the same file")
+    func resumePassesSameFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == promptPath(fixture, id))
+    }
+
+    @Test("a recomposed file with another digest is not passed without trust")
+    func recomposedFileWithOtherDigestIsNotPassed() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-b")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        // The file is gone (for example after a restore on another machine): it must be recomposed and trusted again.
+        try FileManager.default.removeItem(atPath: path)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == nil)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test("resume with another digest publishes instructionsNotApplied and launches without the file")
+    func resumeWithOtherDigestPublishesNotice() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-b")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        try FileManager.default.removeItem(atPath: promptPath(fixture, id))
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == nil)
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { record in
+                if case .hostNotice(let notice) = record.record.event { return notice.code == HostNoticeCode.instructionsNotApplied.rawValue }
+                return false
+            }
+        }
+    }
+
+    @Test("resume with the same digest writes the recomposed file again and passes it")
+    func resumeWithSameDigestRewritesFile() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-a")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        try FileManager.default.removeItem(atPath: path)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == path)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "Neu.")
+        #expect(try StorageTestSupport.permissions(of: path) == 0o600)
+    }
+
+    @Test("send with a skill logs the skill use")
+    func sendWithSkillLogsSkillUse() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let use = SkillUse(name: "review", arguments: "a.swift")
+        func skillOf(_ event: AgentEvent) -> SkillUse? {
+            if case .userMessage(let message) = event { return message.skill }
+            return nil
+        }
+        try await fixture.store.send("Prüfe a.swift.", skill: use, to: id)
+        let fake = try #require(fixture.launcher.handles.last)
+        #expect(fake.skills == [use])
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { skillOf($0.record.event) == use }
+        }
+        let transcript = try await fixture.store.transcript(id)
+        #expect(transcript.contents.records.compactMap { skillOf($0.event) } == [use])
+    }
+
+    @Test("delete removes the prompt file")
+    func deleteRemovesPromptFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        try await stopSession(fixture, id)
+        try await fixture.store.delete(id)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    // MARK: - Model switch (S8)
+
+    /// A store whose model switch gives up after `modelSwitchTimeout`.
+    private func makeSwitchFixture(modelSwitchTimeout: Duration = .seconds(10)) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            modelSwitchTimeout: modelSwitchTimeout
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: Project(directory: root)
+        )
+    }
+
+    @Test("switch while busy is refused")
+    func switchWhileBusyIsRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.emit(.assistantText(AssistantText(text: "working")))
+        try await waitForStatus(fixture, id, .running)
+        await #expect(throws: SessionStoreError.busy(id)) {
+            try await fixture.store.switchModel(id, to: .sonnet)
+        }
+        #expect(fake.modelSwitches.isEmpty)
+    }
+
+    @Test("a timeout keeps the model and gives modelSwitchFailed")
+    func timeoutKeepsModelAndNotifies() async throws {
+        let fixture = try makeSwitchFixture(modelSwitchTimeout: .milliseconds(100))
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.configureModelSwitch(.hangs)
+        try await fixture.store.switchModel(id, to: .sonnet)
+        let metadata = try MetadataFile.read(id, in: fixture.directory)
+        #expect(metadata.model == "haiku")
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { record in
+                if case .hostNotice(let notice) = record.record.event { return notice.code == HostNoticeCode.modelSwitchFailed.rawValue }
+                return false
+            }
+        }
+    }
+
+    @Test("a stopped session only updates metadata")
+    func stoppedSessionOnlyUpdatesMetadata() async throws {
+        let fixture = try makeSwitchFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        try await stopSession(fixture, id)
+        let launches = fixture.launcher.requests.count
+        try await fixture.store.switchModel(id, to: .sonnet)
+        #expect(try MetadataFile.read(id, in: fixture.directory).model == "sonnet")
+        #expect(fixture.launcher.requests.count == launches)
+    }
+
+    @Test("a switch publishes modelChanged and stores the new model")
+    func switchPublishesModelChanged() async throws {
+        let fixture = try makeSwitchFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil, model: .haiku)
+        let fake = try #require(fixture.launcher.handles.last)
+        fake.configureModelSwitch(.reports("claude-sonnet-5-5"))
+        try await fixture.store.switchModel(id, to: .sonnet)
+        #expect(fake.modelSwitches == [.sonnet])
+        #expect(try MetadataFile.read(id, in: fixture.directory).model == "sonnet")
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { $0.record.event == .modelChanged(ModelChange(from: "haiku", to: "sonnet")) }
+        }
+    }
+
+    // MARK: - Usage (S8)
+
+    @Test("the newest rate limit across sessions is published as usage")
+    func newestRateLimitIsPublishedAsUsage() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let first = try await fixture.store.create(project: fixture.project, name: "A")
+        let second = try await fixture.store.create(project: fixture.project, name: "B")
+        let fakeA = try #require(fixture.launcher.handles.first)
+        let fakeB = try #require(fixture.launcher.handles.last)
+
+        fakeA.emit(.rateLimit(RateLimitStatus(status: "allowed", limitType: "five_hour")))
+        fakeB.emit(.rateLimit(RateLimitStatus(status: "warning", limitType: "seven_day")))
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { if case .usage(let usage) = $0 { return usage.status.status == "warning" } else { return false } }
+        }
+        let latest = fixture.updates.snapshot.compactMap { update -> UsageState? in
+            if case .usage(let usage) = update { return usage } else { return nil }
+        }.last
+        #expect(latest?.sessionId == second)
+        #expect(latest?.status.limitType == "seven_day")
+        _ = first
+    }
 }

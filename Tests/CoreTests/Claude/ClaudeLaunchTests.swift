@@ -73,4 +73,27 @@ struct ClaudeLaunchTests {
         #expect(configuration.environment == environment)
         #expect(configuration.arguments == ClaudeLaunch.arguments(ClaudeLaunchOptions(project: project, sessionId: "s")))
     }
+
+    @Test("the prompt file flag sits after the permission mode and before the model")
+    func promptFileArgv() throws {
+        let (project, directory) = try makeProject()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let argv = ClaudeLaunch.arguments(ClaudeLaunchOptions(
+            project: project,
+            sessionId: "session-1",
+            model: "haiku",
+            appendSystemPromptFile: "/data/launch/prompt.md"
+        ))
+        #expect(argv == Self.fixedArguments
+            + ["--append-system-prompt-file", "/data/launch/prompt.md", "--model", "haiku", "--session-id", "session-1"])
+    }
+
+    @Test("without a file the argv is unchanged")
+    func withoutPromptFileArgvIsUnchanged() throws {
+        let (project, directory) = try makeProject()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let argv = ClaudeLaunch.arguments(ClaudeLaunchOptions(project: project, sessionId: "session-1", model: "haiku"))
+        #expect(argv == Self.fixedArguments + ["--model", "haiku", "--session-id", "session-1"])
+        #expect(!argv.contains("--append-system-prompt-file"))
+    }
 }

@@ -18,4 +18,9 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case unknownModel = "host.unknownModel"
     /// An automatic allow (D15) failed or timed out; the request is back with the user. Published, not logged (S7).
     case autoRuleFailed = "host.autoRuleFailed"
+    /// The project instructions of a resumed session could not be passed: the prompt file is missing and the
+    /// recomposed text does not have the approved digest, or the file cannot be written (S8, D16).
+    case instructionsNotApplied = "host.instructionsNotApplied"
+    /// The model of a running session could not be switched; the session keeps its model (S8).
+    case modelSwitchFailed = "host.modelSwitchFailed"
 }

@@ -8,11 +8,14 @@ import Foundation
 /// cannot open the same root while this object exists.
 public final class SessionDirectory: Sendable {
     public let sessionsURL: URL
+    /// The `launch/` folder (0700): the prompt files of the sessions (S8, D16).
+    public let launchURL: URL
     /// The descriptor that holds the flock. Closed in `deinit`, which releases the lock.
     private let lockDescriptor: Int32
 
-    private init(sessionsURL: URL, lockDescriptor: Int32) {
+    private init(sessionsURL: URL, launchURL: URL, lockDescriptor: Int32) {
         self.sessionsURL = sessionsURL
+        self.launchURL = launchURL
         self.lockDescriptor = lockDescriptor
     }
 
@@ -31,9 +34,12 @@ public final class SessionDirectory: Sendable {
         try ensureDirectory(rootPath)
         let sessionsPath = rootPath + "/sessions"
         try ensureDirectory(sessionsPath)
+        let launchPath = rootPath + "/launch"
+        try ensureDirectory(launchPath)
         let descriptor = try lock(rootPath + "/.lock")
         return SessionDirectory(
             sessionsURL: URL(filePath: sessionsPath, directoryHint: .isDirectory),
+            launchURL: URL(filePath: launchPath, directoryHint: .isDirectory),
             lockDescriptor: descriptor
         )
     }
@@ -41,6 +47,11 @@ public final class SessionDirectory: Sendable {
     /// The JSONL log of a session: `<uuid>.jsonl`, built from `SessionID.description` only.
     public func logURL(for id: SessionID) -> URL {
         sessionsURL.appending(path: "\(id.description).jsonl")
+    }
+
+    /// The prompt file of a session: `launch/<uuid>.md` (D16).
+    public func promptFileURL(for id: SessionID) -> URL {
+        launchURL.appending(path: "\(id.description).md")
     }
 
     /// The metadata file of a session: `<uuid>.json`.

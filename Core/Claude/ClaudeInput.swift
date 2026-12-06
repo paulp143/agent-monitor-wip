@@ -21,6 +21,8 @@ enum ClaudeInput: Sendable, Hashable {
     case userMessage(String)
     case controlResponse(requestId: String, decision: ClaudeRequestDecision, originalInput: JSONValue)
     case interrupt(requestId: String)
+    /// Switches the model of the live process (`set_model`, S8 T0 check 3). `model` is a `ClaudeModel` alias.
+    case setModel(requestId: String, model: String)
 
     /// One compact JSON object as a string, without a line terminator.
     /// - Throws: `ClaudeInputError.inputIsNotObject` for an answer whose original input is not an object.
@@ -58,6 +60,12 @@ enum ClaudeInput: Sendable, Hashable {
                 "type": .string("control_request"),
                 "request_id": .string(requestId),
                 "request": .object(["subtype": .string("interrupt")]),
+            ])
+        case .setModel(let requestId, let model):
+            value = .object([
+                "type": .string("control_request"),
+                "request_id": .string(requestId),
+                "request": .object(["subtype": .string("set_model"), "model": .string(model)]),
             ])
         }
         return String(decoding: try value.serialized(), as: UTF8.self)

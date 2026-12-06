@@ -249,12 +249,29 @@ public struct ClaudeEventMapper: Sendable {
 
     /// A rate limit with a string status. Without one, the line stays unknown: no status is invented (OPEN-4).
     private func mapRateLimit(_ value: JSONValue) -> [AgentEvent] {
-        guard let status = value["rate_limit_info"]?["status"]?.stringValue else { return [unknown(value)] }
+        guard let info = value["rate_limit_info"], let status = info["status"]?.stringValue else {
+            return [unknown(value)]
+        }
+        let windows = (info["unifiedWindows"]?.objectValue ?? [:]).sorted { $0.key < $1.key }.map { key, window in
+            RateLimitWindow(
+                key: key,
+                utilization: window["utilization"]?.doubleValue,
+                resetsAt: Self.epochDate(window["resetsAt"]),
+                status: window["status"]?.stringValue
+            )
+        }
         return [.rateLimit(RateLimitStatus(
             status: status,
-            limitType: value["rate_limit_info"]?["rateLimitType"]?.stringValue,
-            resetsAt: nil
+            limitType: info["rateLimitType"]?.stringValue,
+            resetsAt: Self.epochDate(info["resetsAt"]),
+            windows: windows,
+            isUsingOverage: info["isUsingOverage"]?.boolValue
         ))]
+    }
+
+    /// A time in epoch seconds, as the CLI sends reset times.
+    static func epochDate(_ value: JSONValue?) -> Date? {
+        value?.doubleValue.map { Date(timeIntervalSince1970: $0) }
     }
 
     static func int(_ value: JSONValue?) -> Int? {
@@ -263,7 +280,8 @@ public struct ClaudeEventMapper: Sendable {
 
     private mutating func mapUser(_ value: JSONValue) -> [AgentEvent] {
         let parent = value["parent_tool_use_id"]?.stringValue
-        let blocks = value["message"]?["content"]?.arrayValue ?? []
+        // A string content (e.g. the replayed `/model` switch) has no blocks: it is kept as unknown, not dropped.
+        guard let blocks = value["message"]?["content"]?.arrayValue else { return [unknown(value)] }
         // Details are attached only when the line holds exactly one tool result.
         let toolResultCount = blocks.filter { $0["type"]?.stringValue == "tool_result" }.count
         var events: [AgentEvent] = []

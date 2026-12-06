@@ -71,12 +71,50 @@ public struct AgentError: Sendable, Hashable, Codable {
 public struct RateLimitStatus: Sendable, Hashable, Codable {
     public var status: String
     public var limitType: String?
+    /// The reset time of `limitType` (epoch seconds in the CLI). Filled since S8.
     public var resetsAt: Date?
+    /// The unified windows (`five_hour`, `seven_day`, and any other key the CLI sends), sorted by key (S8).
+    public var windows: [RateLimitWindow]
+    /// Whether the account is using overage (S8). nil if the CLI did not say.
+    public var isUsingOverage: Bool?
 
-    public init(status: String, limitType: String? = nil, resetsAt: Date? = nil) {
+    public init(status: String, limitType: String? = nil, resetsAt: Date? = nil,
+                windows: [RateLimitWindow] = [], isUsingOverage: Bool? = nil) {
         self.status = status
         self.limitType = limitType
         self.resetsAt = resetsAt
+        self.windows = windows
+        self.isUsingOverage = isUsingOverage
+    }
+}
+
+/// One unified window of a rate limit (S8). Units are the CLI's: `utilization` is a fraction (0.15 = 15 %), as recorded
+/// in T0 for claude 2.1.318. Every field is optional, so a window the CLI changes still maps.
+public struct RateLimitWindow: Sendable, Hashable, Codable {
+    public var key: String
+    public var utilization: Double?
+    public var resetsAt: Date?
+    public var status: String?
+
+    public init(key: String, utilization: Double? = nil, resetsAt: Date? = nil, status: String? = nil) {
+        self.key = key
+        self.utilization = utilization
+        self.resetsAt = resetsAt
+        self.status = status
+    }
+}
+
+/// The newest rate limit event of any session, with the session that reported it (S8). Memory only: limits belong to
+/// the account, so the usage view shows the last event this run received.
+public struct UsageState: Sendable, Hashable {
+    public let status: RateLimitStatus
+    public let receivedAt: Date
+    public let sessionId: SessionID
+
+    public init(status: RateLimitStatus, receivedAt: Date, sessionId: SessionID) {
+        self.status = status
+        self.receivedAt = receivedAt
+        self.sessionId = sessionId
     }
 }
 
@@ -119,5 +157,17 @@ public struct UnknownEvent: Sendable, Hashable, Codable {
         self.agentKind = agentKind
         self.type = type
         self.raw = raw
+    }
+}
+
+/// A model switch of a session (S8): the model aliases before and after (`ClaudeModel` raw values). `from` is nil if the
+/// session had no stored model (the CLI default).
+public struct ModelChange: Sendable, Hashable, Codable {
+    public let from: String?
+    public let to: String
+
+    public init(from: String?, to: String) {
+        self.from = from
+        self.to = to
     }
 }

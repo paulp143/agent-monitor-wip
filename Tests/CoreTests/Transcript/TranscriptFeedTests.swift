@@ -10,7 +10,7 @@ struct TranscriptFeedTests {
 
     private func texts(_ feed: TranscriptFeed) -> [String] {
         (feed.transcript?.items ?? []).compactMap { item in
-            if case .user(_, let text, _) = item { text } else { nil }
+            if case .user(_, let text, _, _) = item { text } else { nil }
         }
     }
 

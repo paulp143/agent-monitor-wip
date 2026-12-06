@@ -158,4 +158,12 @@ struct AgentEventCodingTests {
     func nonObjectThrows() {
         #expect(throws: (any Error).self) { try decode("[1]") }
     }
+
+    @Test("modelChanged round-trips with its kind")
+    func modelChangedRoundTrip() throws {
+        let event = AgentEvent.modelChanged(ModelChange(from: "haiku", to: "sonnet"))
+        #expect(event.kind == "modelChanged")
+        let data = try PersistenceCoding.makeEncoder().encode(event)
+        #expect(try PersistenceCoding.makeDecoder().decode(AgentEvent.self, from: data) == event)
+    }
 }

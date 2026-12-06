@@ -4,9 +4,9 @@ import Testing
 
 @Suite("Claude fixtures")
 struct ClaudeFixtureTests {
-    @Test("the folder holds exactly the fourteen scenario files")
+    @Test("the folder holds exactly the sixteen scenario files")
     func scenarioFilesAreComplete() throws {
-        #expect(ClaudeFixture.scenarioNames.count == 14)
+        #expect(ClaudeFixture.scenarioNames.count == 16)
         let names = try FileManager.default.contentsOfDirectory(atPath: ClaudeFixture.directory.path)
             .filter { $0.hasSuffix(".ndjson") }
             .map { String($0.dropLast(".ndjson".count)) }

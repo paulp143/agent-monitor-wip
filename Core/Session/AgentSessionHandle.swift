@@ -14,14 +14,25 @@ public protocol AgentSessionHandle: Sendable {
     /// A stream of the events from now on. Subscribe before `start()`.
     func subscribe() -> AsyncStream<AgentEvent>
     func start()
-    func send(prompt: String) async throws
+    /// `skill` labels the message in the log (S8); the text is sent as it is.
+    func send(prompt: String, skill: SkillUse?) async throws
     func respond(to requestId: String, with decision: UserDecision) async throws
     /// Answers a permission request with an allow that the app takes on `rule` (D15). Only the session store calls it,
     /// after the blocklist check. The input is the original input; the resolution is logged as `decidedBy: autoRule`.
     func autoAllow(_ requestId: String, rule: AutoRule) async throws
     func interrupt() async throws
+    /// Switches the model of the live process and returns the model id the CLI reports (S8). Throws if the CLI does
+    /// not confirm the switch in time.
+    func setModel(_ model: ClaudeModel) async throws -> String
     /// Named `stopSession`, not `stop`: `ClaudeSession.stop(_:) -> ProcessExit` already exists and would collide.
     func stopSession() async
+}
+
+extension AgentSessionHandle {
+    /// A prompt without a skill label.
+    func send(prompt: String) async throws {
+        try await send(prompt: prompt, skill: nil)
+    }
 }
 
 /// What a launch starts. Exactly one of the two ids is set: `newCliSessionId` gives `--session-id`,
@@ -32,13 +43,16 @@ public struct LaunchRequest: Sendable, Hashable {
     public var resumeCliSessionId: String?
     /// The model for `--model`; nil leaves the CLI default.
     public var model: ClaudeModel?
+    /// The app-written prompt file for `--append-system-prompt-file` (D16); nil adds no flag.
+    public var appendSystemPromptFile: String?
 
     public init(project: Project, newCliSessionId: String? = nil, resumeCliSessionId: String? = nil,
-                model: ClaudeModel? = nil) {
+                model: ClaudeModel? = nil, appendSystemPromptFile: String? = nil) {
         self.project = project
         self.newCliSessionId = newCliSessionId
         self.resumeCliSessionId = resumeCliSessionId
         self.model = model
+        self.appendSystemPromptFile = appendSystemPromptFile
     }
 }
 

@@ -116,3 +116,7 @@ A request that an allow rule matches is answered by the app, not by the user. On
 
 Amended S5 rule ("No auto-answer"):
 > Every `respond` call originates from a user button press on the approval or question card and is logged with `decidedBy: user`. The only exception is the D15 auto-allow (`autoAllow`, `decidedBy: autoRule`). Auto-acknowledge only clears markers.
+
+## D16: Project instructions through one app-written file (2026-12-06, S8, amends D13)
+When a session uses project instructions, the app appends `--append-system-prompt-file <root>/launch/<session-uuid>.md` to the D13 argv, after `--permission-mode default` and before `--model`. The file is written by the app from `.sylvr/instructions.md` and the checked context files; the CLI never reads project files for this. `launch/` is created 0700; the temp file is opened with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, in the same directory, then renamed. No other text from the project reaches the argv. Reason: the CLI should get exactly the text the app checked and the user approved (trust prompt), with no swap between check and read. The rest of D13 stays: `--setting-sources user`, `--disable-slash-commands`, `--permission-mode default`.
+Verified with claude 2.1.318 (T0): the flag is accepted and the file text is used; the project CLAUDE.md still loads under `--setting-sources user` (D13 open unknown answered).

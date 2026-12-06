@@ -22,3 +22,6 @@ tasks/
 
 # Local code signing certificate (D11 amendment): never committed
 Config/Local.xcconfig
+
+# Per-project Sylvr settings (instructions, context list, skills), local to each machine
+.sylvr/

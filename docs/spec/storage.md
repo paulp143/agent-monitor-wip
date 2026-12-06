@@ -17,6 +17,14 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
   as the metadata; read rules and formats are in `auto-rules.md`.
 - The metadata holds the model alias of the session (`model`, absent means the CLI default). The key is optional, so
   format version 1 is unchanged.
+- `usesProjectInstructions` and `instructionsDigest` (S8, D16) are optional keys of the metadata too. The digest is the
+  approved trust digest of the session's project content (`ProjectTrust.digest`).
+- `<root>/launch/` (0700) holds one `<uuid>.md` per session that uses project instructions (S8, D16). It is the
+  `--append-system-prompt-file` of every launch of that session. Written to a unique `.tmp` name (`O_EXCL|O_NOFOLLOW`,
+  mode 0600) and renamed; removed with the session. Leftover `.tmp` files are not read.
+- `<root>/project-trust.json` (S8, D16) maps each canonical project path to the approved digest. It holds digests, never
+  the content. A missing file is an empty trust; an unreadable or corrupt file counts as not approved, so the user is
+  asked again. Written atomically, mode 0600.
 
 ## File rules
 

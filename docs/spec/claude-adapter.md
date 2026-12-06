@@ -39,10 +39,11 @@ unmapped content block.
 | `assistant` with top-level `error` | the text events, then `agentError(message: joined text, code: error)` |
 | `user`, block `tool_result` | `toolResult(toolCallId, content, isError, details)`; removes a pending request with that tool call id |
 | `user`, block `text` (stdout) | `userMessage(text, isSynthetic: true)`, e.g. `[Request interrupted by user]` |
+| `user` with string content (the replayed `/model` switch, S8, T0) | `unknown(type: "user")` |
 | `control_request`, `can_use_tool`, `tool_name == "AskUserQuestion"`, `questions` parse | `question(UserQuestion)` |
 | `control_request`, `can_use_tool`, other tools, or `questions` do not parse | `permissionRequest(...)` (never stalls Claude) |
 | `control_request`, other subtype, or no `tool_name` | `unknown` (OPEN-2) |
-| `rate_limit_event` with string `rate_limit_info.status` | `rateLimit(status, limitType, resetsAt: nil)` (OPEN-4) |
+| `rate_limit_event` with string `rate_limit_info.status` | `rateLimit(status, limitType, resetsAt, windows, isUsingOverage)`. `resetsAt` is epoch seconds (T0, S8); `windows` from `unifiedWindows`, sorted by key, unknown keys kept |
 | `rate_limit_event` without a string status | `unknown` (no status is invented) |
 | `result` with boolean `is_error` | `turnEnded`, see Turn outcome. A `result` without `is_error` is `unknown` |
 | unknown `type` | `unknown` with the complete raw object |
@@ -72,6 +73,14 @@ after parsing (`ClaudeInputTests`):
 - deny: the same with `"behavior":"deny","message":MSG`.
 - answer: allow, where `updatedInput` is the original input plus `"answers": {question text: label}`.
 - interrupt: `{"type":"control_request","request_id":ID,"request":{"subtype":"interrupt"}}`. The session uses `amw-int-<n>` as ID.
+- set_model (S8, T0 check 3): `{"type":"control_request","request_id":ID,"request":{"subtype":"set_model","model":ALIAS}}`. The session uses `amw-model-<n>`. The reply is `{"type":"control_response","response":{"subtype":"success","request_id":ID,"response":{"model":"claude-sonnet-5-5"}}}`. `ClaudeSession.setModel` returns the reported model; without a reply within 10 s, or on an error reply, it throws `modelSwitchFailed`. The store logs `modelChanged` only after the reply.
+
+## Prompt file and skills (S8)
+
+- The argv adds `--append-system-prompt-file <root>/launch/<uuid>.md` after `--permission-mode default` and before `--model` when a session uses project instructions (D16). The file is written by the app; the CLI reads it on every launch of that session, and on resume it keeps the text of the first request (`--system-prompt-snapshot`, T0 check 7).
+- The CLI loads no skills (`--disable-slash-commands`, T0 check 6: `/name` is plain text). Sylvr expands a passing skill itself (`SkillExpander`): the prompt is a fixed preface and the skill body with `$ARGUMENTS` replaced. Nothing else is run.
+- The project CLAUDE.md still loads under `--setting-sources user` (T0 check 2).
+- Model switch: `set_model` on the live process (mechanism A, T0 check 3 passed). Mechanism B (`--resume --model`, T0 check 4) was verified but is not used.
 
 ## Permission flow
 

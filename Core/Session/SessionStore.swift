@@ -55,16 +55,25 @@ public actor SessionStore {
     private let deleteWaitTimeout: Duration
     /// The rules and the blocklist (S7). nil: no request is ever answered automatically.
     private let rules: RuleBook?
+    /// Composes the project instructions of a project again, for a resumed session whose prompt file is missing (D16).
+    /// nil: such a session resumes without instructions.
+    private let instructionsSource: (@Sendable (Project) -> SessionInstructions?)?
+    /// How long a model switch may wait for the CLI before the model is kept (S8).
+    private let modelSwitchTimeout: Duration
     /// How long an automatic allow may take before the request is returned to the user (D15).
     private let autoAllowTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
+    /// The newest rate limit event of any session (S8). Memory only.
+    private var usage: UsageState?
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
     public private(set) var skippedOnRestore = 0
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
                 now: @escaping @Sendable () -> Date = { Date() },
-                deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil) {
+                deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil,
+                instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil,
+                modelSwitchTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -73,6 +82,8 @@ public actor SessionStore {
         self.logLimit = SessionLogWriter.defaultLimit
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
+        self.instructionsSource = instructionsSource
+        self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = .seconds(5)
     }
 
@@ -81,7 +92,9 @@ public actor SessionStore {
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
          now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
          logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10),
-         rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5)) {
+         rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5),
+         instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil,
+         modelSwitchTimeout: Duration = .seconds(10)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -90,6 +103,8 @@ public actor SessionStore {
         self.logLimit = logLimit
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
+        self.instructionsSource = instructionsSource
+        self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = autoAllowTimeout
     }
 
@@ -141,7 +156,10 @@ public actor SessionStore {
     /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
     /// written; nothing is launched then.
     /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
-    public func create(project: Project, name: String?, model: ClaudeModel? = nil) async throws(SessionStoreError) -> SessionID {
+    /// With `instructions`, the prompt file is written first (0600, `launch/<id>.md`) and passed on every launch of the
+    /// session (S8, D16); if the file cannot be written, nothing is launched.
+    public func create(project: Project, name: String?, model: ClaudeModel? = nil,
+                       instructions: SessionInstructions? = nil) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
         let pending = UUID().uuidString.lowercased()
         let metadata = SessionMetadata(
@@ -152,7 +170,9 @@ public actor SessionStore {
             pendingCliSessionId: pending,
             model: model?.rawValue,
             status: .starting,
-            createdAt: clock()
+            createdAt: clock(),
+            usesProjectInstructions: instructions == nil ? nil : true,
+            instructionsDigest: instructions?.digest
         )
         let log: SessionLogWriter
         do {
@@ -160,26 +180,98 @@ public actor SessionStore {
         } catch {
             throw .storage(error)
         }
+        var promptPath: String?
+        if let instructions {
+            do {
+                promptPath = try LaunchPromptFile.write(instructions.text, for: id, in: directory)
+            } catch {
+                log.close()
+                _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
+                throw .storage(error)
+            }
+        }
         do {
             try MetadataFile.write(metadata, in: directory)
         } catch {
             log.close()
             // Best effort: without metadata the log is an orphan, which restore skips anyway.
             _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
+            try? LaunchPromptFile.remove(for: id, in: directory)
             throw .storage(error)
         }
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)
         entries[id] = entry
         // `launch` publishes the first snapshot, with the process already marked as live.
-        await launch(LaunchRequest(project: project, newCliSessionId: pending, model: model), id: id)
+        await launch(
+            LaunchRequest(project: project, newCliSessionId: pending, model: model, appendSystemPromptFile: promptPath),
+            id: id
+        )
         return id
+    }
+
+    /// Switches the model of a session (S8). Idle sessions only (`busy` otherwise). Without a process only the stored
+    /// model changes, and the next launch uses it. With a process the CLI confirms the switch first; the model changes
+    /// only then, and `modelChanged` is logged. A refusal or a timeout keeps the model and publishes
+    /// `host.modelSwitchFailed`.
+    public func switchModel(_ id: SessionID, to model: ClaudeModel) async throws(SessionStoreError) {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        guard !entry.launching else { throw .busy(id) }
+        let previous = entry.metadata.model
+        guard previous != model.rawValue else { return }
+        guard let handle = entry.handle else {
+            setStoredModel(model, entry)
+            return
+        }
+        guard snapshot(entry).canSend else { throw .busy(id) }
+        switch await withModelSwitchTimeout(handle, model) {
+        case .success:
+            setStoredModel(model, entry)
+            record(.modelChanged(ModelChange(from: previous, to: model.rawValue)), in: entry)
+        case .failure, nil:
+            publishWarning(.init(message: "The model could not be switched.", code: HostNoticeCode.modelSwitchFailed.rawValue), entry)
+        }
+    }
+
+    /// Stores the model of a session and writes the metadata. A failed write keeps the old model in memory and in the
+    /// file, and publishes `host.metadataWriteFailed`.
+    private func setStoredModel(_ model: ClaudeModel, _ entry: Entry) {
+        let previous = entry.metadata.model
+        entry.metadata.model = model.rawValue
+        do {
+            try MetadataFile.write(entry.metadata, in: directory)
+        } catch {
+            entry.metadata.model = previous
+            publishWarning(.init(message: "Writing the session metadata failed.", code: HostNoticeCode.metadataWriteFailed.rawValue), entry)
+            return
+        }
+        broadcast.yield(.snapshot(snapshot(entry)))
+    }
+
+    /// The switch of a live process, or `nil` if it does not finish within `modelSwitchTimeout`.
+    private func withModelSwitchTimeout(_ handle: any AgentSessionHandle, _ model: ClaudeModel) async -> Result<String, any Error>? {
+        let timeout = modelSwitchTimeout
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Result<String, any Error>?, Never>) in
+            let once = ResumeOnce(continuation)
+            Task {
+                do {
+                    once.resume(returning: .success(try await handle.setModel(model)))
+                } catch {
+                    once.resume(returning: .failure(error))
+                }
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(returning: nil)
+            }
+        }
     }
 
     /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or
     /// `--session-id` with the pending id if the CLI never reported one). Refused with `busy` unless `canSend`.
-    public func send(_ prompt: String, to id: SessionID) async throws(SessionStoreError) {
+    /// `skill` labels the message in the log (S8); `prompt` is sent as it is.
+    public func send(_ prompt: String, skill: SkillUse? = nil, to id: SessionID) async throws(SessionStoreError) {
         let handle = try await liveHandle(for: id)
-        try await forward { try await handle.send(prompt: prompt) }
+        try await forward { try await handle.send(prompt: prompt, skill: skill) }
     }
 
     /// Answers a pending request. A request that is no longer pending gives `agent` with a message; the state
@@ -281,6 +373,11 @@ public actor SessionStore {
         } catch {
             throw .storage(error)
         }
+        do {
+            try LaunchPromptFile.remove(for: id, in: directory)
+        } catch {
+            Self.logger.error("Removing the prompt file failed: \(String(describing: error), privacy: .public)")
+        }
         entry.log?.close()
         entry.log = nil
         for failure in failures {
@@ -352,13 +449,37 @@ public actor SessionStore {
             project: entry.metadata.project,
             newCliSessionId: cliId == nil ? pendingId : nil,
             resumeCliSessionId: cliId,
-            model: launchModel(for: entry)
+            model: launchModel(for: entry),
+            appendSystemPromptFile: promptFileForLaunch(entry, id: id)
         )
         await launch(request, id: id)
         guard let handle = entry.handle else {
             throw .agent("Claude could not be started.")
         }
         return handle
+    }
+
+    /// The prompt file a launch of a session passes (D16). The file written at create is used as it is. If it is
+    /// missing, the instructions are composed again and written only if their digest is the approved one; otherwise
+    /// the session starts without instructions and `host.instructionsNotApplied` is published. Never silently.
+    private func promptFileForLaunch(_ entry: Entry, id: SessionID) -> String? {
+        guard entry.metadata.usesProjectInstructions == true else { return nil }
+        let path = directory.promptFileURL(for: id).path(percentEncoded: false)
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
+            return path
+        }
+        guard let recomposed = instructionsSource?(entry.metadata.project),
+              recomposed.digest == entry.metadata.instructionsDigest else {
+            publishWarning(.init(message: "The project instructions were not applied.", code: HostNoticeCode.instructionsNotApplied.rawValue), entry)
+            return nil
+        }
+        do {
+            return try LaunchPromptFile.write(recomposed.text, for: id, in: directory)
+        } catch {
+            publishWarning(.init(message: "The project instructions were not applied.", code: HostNoticeCode.instructionsNotApplied.rawValue), entry)
+            return nil
+        }
     }
 
     /// The stored model of a session. A value this version does not know starts without `--model` (the CLI default),
@@ -417,6 +538,11 @@ public actor SessionStore {
     /// answer before it reads the next event.
     private func ingest(_ event: AgentEvent, id: SessionID) async {
         guard let entry = entries[id] else { return }
+        if case .rateLimit(let status) = event {
+            let state = UsageState(status: status, receivedAt: clock(), sessionId: id)
+            usage = state
+            broadcast.yield(.usage(state))
+        }
         let redacted = redactor.redact(event)
         guard let ruleBook = rules, case .permissionRequest(let request) = redacted else {
             record(redacted, in: entry)

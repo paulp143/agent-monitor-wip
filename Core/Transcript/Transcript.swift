@@ -8,7 +8,10 @@ public enum NoticeOrigin: Sendable, Hashable {
 
 /// One entry of the chat. Built by folding the session log in order (see `Transcript`).
 public enum TranscriptItem: Sendable, Hashable, Identifiable {
-    case user(id: Int, text: String, isSynthetic: Bool)
+    /// `skill` labels a message that ran a project skill (S8); `text` is the prompt that was sent.
+    case user(id: Int, text: String, isSynthetic: Bool, skill: SkillUse?)
+    /// A model switch of the session, shown as a line in the chat (S8).
+    case modelChange(id: Int, from: String?, to: String)
     case assistant(id: Int, markdown: String)
     case thinking(id: Int, text: String)
     /// A tool call and, once it arrives, its result (paired by the tool call id).
@@ -27,7 +30,7 @@ public enum TranscriptItem: Sendable, Hashable, Identifiable {
 
     public var id: Int {
         switch self {
-        case .user(let id, _, _), .assistant(let id, _), .thinking(let id, _), .tool(let id, _, _),
+        case .user(let id, _, _, _), .modelChange(let id, _, _), .assistant(let id, _), .thinking(let id, _), .tool(let id, _, _),
              .permission(let id, _, _, _), .question(let id, _, _, _), .turnEnd(let id, _), .error(let id, _, _, _),
              .lifecycle(let id, _), .diagnostics(let id, _):
             id
@@ -55,7 +58,7 @@ public struct Transcript: Sendable, Hashable {
         case .sessionInfo, .rateLimit:
             break
         case .userMessage(let message):
-            add { .user(id: $0, text: message.text, isSynthetic: message.isSynthetic) }
+            add { .user(id: $0, text: message.text, isSynthetic: message.isSynthetic, skill: message.skill) }
         case .assistantText(let text):
             add { .assistant(id: $0, markdown: text.text) }
         case .thinking(let thinking):
@@ -85,6 +88,8 @@ public struct Transcript: Sendable, Hashable {
             appendDiagnostics(line.text)
         case .processStarted:
             add { .lifecycle(id: $0, code: .processStarted) }
+        case .modelChanged(let change):
+            add { .modelChange(id: $0, from: change.from, to: change.to) }
         case .stopRequested:
             add { .lifecycle(id: $0, code: .stopRequested) }
         case .processExited:

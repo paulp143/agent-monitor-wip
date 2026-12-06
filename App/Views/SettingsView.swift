@@ -20,13 +20,22 @@ struct SettingsView: View {
 struct RulesSettingsView: View {
     let model: AppModel
     @State private var pendingDelete: AutoRule?
+    @State private var showingNewRule = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("Automatische Regeln aktiv", isOn: Binding(
-                get: { model.rulesEnabled },
-                set: { model.setRulesEnabled($0) }
-            ))
+            HStack {
+                Toggle("Automatische Regeln aktiv", isOn: Binding(
+                    get: { model.rulesEnabled },
+                    set: { model.setRulesEnabled($0) }
+                ))
+                Spacer()
+                Button {
+                    showingNewRule = true
+                } label: {
+                    Label("Regel hinzufügen…", systemImage: "plus")
+                }
+            }
             if case .unreadable = model.rulesState {
                 Text("Die Regeldatei ist beschädigt. Automatische Regeln sind aus.")
                     .foregroundStyle(.red)
@@ -53,6 +62,9 @@ struct RulesSettingsView: View {
             }
         }
         .padding()
+        .sheet(isPresented: $showingNewRule) {
+            NewRuleSheet(model: model)
+        }
         .confirmationDialog(
             "Regel löschen?",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),

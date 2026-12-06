@@ -120,3 +120,18 @@ Amended S5 rule ("No auto-answer"):
 ## D16: Project instructions through one app-written file (2026-12-06, S8, amends D13)
 When a session uses project instructions, the app appends `--append-system-prompt-file <root>/launch/<session-uuid>.md` to the D13 argv, after `--permission-mode default` and before `--model`. The file is written by the app from `.sylvr/instructions.md` and the checked context files; the CLI never reads project files for this. `launch/` is created 0700; the temp file is opened with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600, in the same directory, then renamed. No other text from the project reaches the argv. Reason: the CLI should get exactly the text the app checked and the user approved (trust prompt), with no swap between check and read. The rest of D13 stays: `--setting-sources user`, `--disable-slash-commands`, `--permission-mode default`.
 Verified with claude 2.1.318 (T0): the flag is accepted and the file text is used; the project CLAUDE.md still loads under `--setting-sources user` (D13 open unknown answered).
+
+## D17: Agent control channel (2026-12-06, P6, amends the S5/D15 rule)
+A hosted or external agent controls Sylvr through the CLI `Sylvr ctl`, which talks to the running app over a Unix socket. The channel is a second entry point to the same `SessionStore`, with these rules:
+- Transport: stream socket `<root>/control.sock`, mode 0600, inside the 0700 data root. It is bound only while the app holds the lock. A stale socket is replaced; a non-socket at the path is refused and kept. The peer's uid must equal the app's uid; the client refuses a non-socket or a foreign owner. No TCP, no HTTP.
+- Commands: only `list`, `start`, `read` and `send`. There is no command for `respond`, `interrupt`, `stop`, `delete`, `rename`, `switchModel`, rules, blocklist or trust.
+- Control never calls `respond`. Automatic allows come only from the normal rules (D15), never from a control-specific path.
+- Auto rules apply to CLI turns as to any turn (Q5 = B). Safety comes from the blocklist entry (R15) and the project boundary (R16).
+- R15: the blocklist contains `Sylvr` and `sylvr` by basename, so every hosted call to the CLI asks.
+- R16: a caller detected as a hosted session (best effort, through the process tree) sees and controls only sessions of its own canonical project. `send` to itself is refused.
+- `start` uses the same create path and trust gate as the UI. Trust is read, never granted. Project instructions are used only when already trusted.
+- Messages from the CLI carry `control` in `userMessage`, and the metadata carries `control` for sessions started through it. The UI labels both.
+- Sending to a stopped session resumes it and logs the notice „Die Session war gestoppt und wurde über die CLI fortgesetzt.“.
+- Skills are not expanded through the CLI; the text is sent unchanged.
+- Limits: requests at most 512 KiB, responses at most 16 MiB, texts at most 64 KiB, at most 8 concurrent connections, at most 5 starts per minute.
+Reasons: the agent gets exactly the rights of the UI, with a visible origin; no new network surface; no new entitlement (D11 unchanged).

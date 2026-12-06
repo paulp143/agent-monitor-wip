@@ -40,6 +40,8 @@ final class AppModel {
     var transientMessage: String?
     /// Session files the last start could not restore (`SessionStore.skippedOnRestore`), shown in the sidebar.
     private(set) var skippedOnRestore = 0
+    /// The newest rate limit of any session, memory only (S8). nil until the first event of this run.
+    private(set) var usage: UsageState?
 
     /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
     private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
@@ -343,6 +345,8 @@ final class AppModel {
             notifier.updateBadge(count: snapshots.values.filter { $0.status.needsYouReason != nil }.count)
         case .record(let id, let sequence, let record):
             feeds[id]?.receive(record, sequence: sequence)
+        case .usage(let state):
+            usage = state
         case .removed(let id):
             snapshots[id] = nil
             feeds[id] = nil

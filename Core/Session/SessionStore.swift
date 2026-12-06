@@ -63,6 +63,8 @@ public actor SessionStore {
     /// How long an automatic allow may take before the request is returned to the user (D15).
     private let autoAllowTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
+    /// The newest rate limit event of any session (S8). Memory only.
+    private var usage: UsageState?
     private var entries: [SessionID: Entry] = [:]
     /// Metadata files the last `restore()` skipped: unreadable, undecodable, or with an id that differs from the name.
     public private(set) var skippedOnRestore = 0
@@ -536,6 +538,11 @@ public actor SessionStore {
     /// answer before it reads the next event.
     private func ingest(_ event: AgentEvent, id: SessionID) async {
         guard let entry = entries[id] else { return }
+        if case .rateLimit(let status) = event {
+            let state = UsageState(status: status, receivedAt: clock(), sessionId: id)
+            usage = state
+            broadcast.yield(.usage(state))
+        }
         let redacted = redactor.redact(event)
         guard let ruleBook = rules, case .permissionRequest(let request) = redacted else {
             record(redacted, in: entry)

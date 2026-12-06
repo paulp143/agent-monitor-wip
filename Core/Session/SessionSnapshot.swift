@@ -48,6 +48,8 @@ public enum SessionUpdate: Sendable, Hashable {
     case record(SessionID, sequence: Int, AgentEventRecord)
     /// The session was deleted (`SessionStore.delete`). Its files are gone and it is not restored.
     case removed(SessionID)
+    /// The newest rate limit of any session (S8). Not logged; it is memory only.
+    case usage(UsageState)
 }
 
 /// The log of a session as read from disk, with the sequence of the store at that moment.

@@ -280,7 +280,7 @@ struct ClaudeEventMapperTests {
         #expect(end.sessionId != nil)
     }
 
-    @Test("a rate limit event maps to rateLimit with the status and no reset time (OPEN-4)")
+    @Test("a rate limit event maps to rateLimit with the status and the reset time (OPEN-4, S8)")
     func rateLimitMapsToStatus() throws {
         let info = try #require(try ClaudeFixture.outLines("error_kill").first {
             $0["type"]?.stringValue == "rate_limit_event"
@@ -291,7 +291,9 @@ struct ClaudeEventMapperTests {
         }.first)
         #expect(limit.status == info?["status"]?.stringValue)
         #expect(limit.limitType == info?["rateLimitType"]?.stringValue)
-        #expect(limit.resetsAt == nil)
+        // The reset time is the epoch seconds of `rate_limit_info.resetsAt` (S8, T0 check 5).
+        let resetsAt = try #require(info?["resetsAt"]?.doubleValue)
+        #expect(limit.resetsAt == Date(timeIntervalSince1970: resetsAt))
     }
 
     @Test("a rate_limit_event without a string status maps to unknown, with no invented status")
@@ -339,5 +341,43 @@ struct ClaudeEventMapperTests {
             return
         }
         #expect(unknown.type == "user")
+    }
+
+    /// A `rate_limit_event` as recorded in T0 (claude 2.1.318), with the unified windows.
+    static func rateLimitLine(extraWindows: String = "") -> ProcessLine {
+        let windows = #"{"five_hour":{"utilization":0.15,"resetsAt":1796561400,"status":"allowed"},"seven_day":{"utilization":0.02,"resetsAt":1797098400,"status":"allowed"}\#(extraWindows)}"#
+        let line = #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796561400,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":\#(windows)}}"#
+        return ProcessLine(bytes: Data(line.utf8))
+    }
+
+    static func rateLimit(_ line: ProcessLine) -> RateLimitStatus? {
+        var mapper = ClaudeEventMapper()
+        return mapper.map(stdout: line).compactMap { event -> RateLimitStatus? in
+            if case .rateLimit(let value) = event { return value }
+            return nil
+        }.first
+    }
+
+    @Test("rate limit windows, reset time and overage are mapped")
+    func rateLimitWindowsAreMapped() throws {
+        let limit = try #require(Self.rateLimit(Self.rateLimitLine()))
+        #expect(limit.resetsAt == Date(timeIntervalSince1970: 1_796_561_400))
+        #expect(limit.isUsingOverage == false)
+        #expect(limit.windows == [
+            RateLimitWindow(key: "five_hour", utilization: 0.15, resetsAt: Date(timeIntervalSince1970: 1_796_561_400), status: "allowed"),
+            RateLimitWindow(key: "seven_day", utilization: 0.02, resetsAt: Date(timeIntervalSince1970: 1_797_098_400), status: "allowed"),
+        ])
+    }
+
+    @Test("unknown window keys are kept")
+    func unknownWindowKeysAreKept() throws {
+        let limit = try #require(Self.rateLimit(Self.rateLimitLine(
+            extraWindows: #","opus_weekly":{"utilization":0.5,"status":"warning"}"#
+        )))
+        let unknown = try #require(limit.windows.first { $0.key == "opus_weekly" })
+        #expect(unknown.utilization == 0.5)
+        #expect(unknown.status == "warning")
+        #expect(unknown.resetsAt == nil)
+        #expect(limit.windows.count == 3)
     }
 }

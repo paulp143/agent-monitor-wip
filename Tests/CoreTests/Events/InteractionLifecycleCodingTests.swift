@@ -73,7 +73,7 @@ struct InteractionLifecycleCodingTests {
     func smallPayloadsGolden() throws {
         #expect(try json(TokenUsage(inputTokens: 3)) == "{\"inputTokens\":3}")
         #expect(try json(AgentError(message: "m", code: "model_not_found")) == "{\"code\":\"model_not_found\",\"message\":\"m\"}")
-        #expect(try json(RateLimitStatus(status: "allowed")) == "{\"status\":\"allowed\"}")
+        #expect(try json(RateLimitStatus(status: "allowed")) == "{\"status\":\"allowed\",\"windows\":[]}")
     }
 
     @Test("StderrLine, ProcessStart and LaunchFailure golden form")

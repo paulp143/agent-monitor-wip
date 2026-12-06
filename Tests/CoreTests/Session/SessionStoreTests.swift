@@ -1399,4 +1399,28 @@ struct SessionStoreTests {
             self.records(updates, of: id).contains { $0.record.event == .modelChanged(ModelChange(from: "haiku", to: "sonnet")) }
         }
     }
+
+    // MARK: - Usage (S8)
+
+    @Test("the newest rate limit across sessions is published as usage")
+    func newestRateLimitIsPublishedAsUsage() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let first = try await fixture.store.create(project: fixture.project, name: "A")
+        let second = try await fixture.store.create(project: fixture.project, name: "B")
+        let fakeA = try #require(fixture.launcher.handles.first)
+        let fakeB = try #require(fixture.launcher.handles.last)
+
+        fakeA.emit(.rateLimit(RateLimitStatus(status: "allowed", limitType: "five_hour")))
+        fakeB.emit(.rateLimit(RateLimitStatus(status: "warning", limitType: "seven_day")))
+        try await fixture.updates.waitUntil { updates in
+            updates.contains { if case .usage(let usage) = $0 { return usage.status.status == "warning" } else { return false } }
+        }
+        let latest = fixture.updates.snapshot.compactMap { update -> UsageState? in
+            if case .usage(let usage) = update { return usage } else { return nil }
+        }.last
+        #expect(latest?.sessionId == second)
+        #expect(latest?.status.limitType == "seven_day")
+        _ = first
+    }
 }

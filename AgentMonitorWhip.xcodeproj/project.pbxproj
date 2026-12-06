@@ -47,6 +47,7 @@
 		A1F000000000000000000020 /* Sylvr.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sylvr.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1F000000000000000000021 /* AgentMonitorCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = AgentMonitorCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1F000000000000000000022 /* AgentMonitorCoreTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AgentMonitorCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1F000000000000000000090 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -102,6 +103,7 @@
 				A1F000000000000000000011 /* Core */,
 				A1F000000000000000000012 /* CoreTests */,
 				A1F000000000000000000003 /* Products */,
+				A1F000000000000000000091 /* Config */,
 			);
 			sourceTree = "<group>";
 		};
@@ -113,6 +115,14 @@
 				A1F000000000000000000022 /* AgentMonitorCoreTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A1F000000000000000000091 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				A1F000000000000000000090 /* Signing.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -293,10 +303,10 @@
 /* Begin XCBuildConfiguration section */
 		A1F000000000000000000080 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1F000000000000000000090 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
@@ -318,10 +328,10 @@
 		};
 		A1F000000000000000000081 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1F000000000000000000090 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
-				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";

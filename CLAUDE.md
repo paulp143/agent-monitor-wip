@@ -50,7 +50,7 @@ Native macOS app (Swift/SwiftUI) that hosts and monitors Claude Code and agy age
   - Tests that start child processes use only fake children (`/bin/sh -c`, `/bin/cat`, …) and the `.reapsChildProcesses` suite trait, so no process outlives its test. Never start the real `claude` or `agy` in tests.
 - **Project paths are canonical (D10):** `Project(directory:)` resolves via `realpath(3)`, never via `URL.resolvingSymlinksInPath()` (that strips `/private`). Stored paths are not normalized again when loaded.
 - **No external dependencies:** no SPM packages, no CocoaPods, no Homebrew tools in the build.
-- **No App Sandbox.** Signing is ad hoc ("Sign to Run Locally", `CODE_SIGN_IDENTITY = "-"`), without a team.
+- **No App Sandbox.** Signing is ad hoc by default (`AMW_SIGN_IDENTITY = -` in `Config/Signing.xcconfig`), without a team. A local developer may set `AMW_SIGN_IDENTITY` to a keychain certificate in `Config/Local.xcconfig` (not in git; D11 amendment 2026-12-06).
 - **Hardened Runtime is on for the app (D11).** The only entitlement is `com.apple.security.cs.disable-library-validation` in `Config/AgentMonitorWhip.entitlements`: without a Team ID, library validation rejects the embedded ad-hoc-signed `AgentMonitorCore.framework` (dyld: "different Team IDs").
   - Debug sets `OTHER_CODE_SIGN_FLAGS = $(inherited) --options=runtime`, because Xcode omits the runtime flag for ad-hoc `-Onone` builds (verified with Xcode 27.2: without it the Debug signature is `flags=0x2(adhoc)`).
   - Release sets `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO`, so it carries no `get-task-allow` (that would allow `DYLD_*` injection again).

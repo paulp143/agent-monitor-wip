@@ -19,3 +19,6 @@ tasks/
 *.jsonl
 !Tests/Fixtures/**/*.ndjson
 !Tests/Fixtures/**/*.jsonl
+
+# Local code signing certificate (D11 amendment): never committed
+Config/Local.xcconfig

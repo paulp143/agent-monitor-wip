@@ -1,0 +1,9 @@
+// Code signing of the local builds (D11, amendment 2026-12-06).
+// Committed default: ad hoc signing ("-"), as on CI.
+// To sign with a local certificate, create Config/Local.xcconfig (not in git) with one line:
+//   AMW_SIGN_IDENTITY = <name of the certificate in the login keychain>
+// A certificate gives the app a stable identity, so macOS privacy grants survive rebuilds. It is not a Team ID,
+// so the library-validation entitlement stays required.
+AMW_SIGN_IDENTITY = -
+#include? "Local.xcconfig"
+CODE_SIGN_IDENTITY = $(AMW_SIGN_IDENTITY)

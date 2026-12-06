@@ -43,6 +43,11 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
     /// The model alias of the session (`ClaudeModel` raw value), stored as a string so that an unknown value does not
     /// make the file undecodable. Absent means the CLI default. Passed on every launch, including `--resume`.
     public var model: String?
+    /// True if the session was created with project instructions (S8). Absent or false: no prompt file.
+    public var usesProjectInstructions: Bool?
+    /// The trust digest approved when the session was created. Resume passes the prompt file only if a recomposed
+    /// text has this digest (D16).
+    public var instructionsDigest: String?
     public var status: SessionStatus
     public let createdAt: Date
     public var updatedAt: Date
@@ -50,7 +55,8 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
     /// `name` defaults to the project's display name, `updatedAt` to `createdAt`.
     public init(id: SessionID = SessionID(), name: String? = nil, project: Project, agentKind: AgentKind,
                 cliSessionId: String? = nil, pendingCliSessionId: String? = nil, model: String? = nil,
-                status: SessionStatus = .starting, createdAt: Date, updatedAt: Date? = nil) {
+                status: SessionStatus = .starting, createdAt: Date, updatedAt: Date? = nil,
+                usesProjectInstructions: Bool? = nil, instructionsDigest: String? = nil) {
         self.formatVersion = Self.currentFormatVersion
         self.id = id
         self.name = name ?? project.displayName
@@ -59,6 +65,8 @@ public struct SessionMetadata: Sendable, Hashable, Codable, Identifiable {
         self.cliSessionId = cliSessionId
         self.pendingCliSessionId = pendingCliSessionId
         self.model = model
+        self.usesProjectInstructions = usesProjectInstructions
+        self.instructionsDigest = instructionsDigest
         self.status = status
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt

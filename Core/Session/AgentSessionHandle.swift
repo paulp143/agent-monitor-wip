@@ -32,13 +32,16 @@ public struct LaunchRequest: Sendable, Hashable {
     public var resumeCliSessionId: String?
     /// The model for `--model`; nil leaves the CLI default.
     public var model: ClaudeModel?
+    /// The app-written prompt file for `--append-system-prompt-file` (D16); nil adds no flag.
+    public var appendSystemPromptFile: String?
 
     public init(project: Project, newCliSessionId: String? = nil, resumeCliSessionId: String? = nil,
-                model: ClaudeModel? = nil) {
+                model: ClaudeModel? = nil, appendSystemPromptFile: String? = nil) {
         self.project = project
         self.newCliSessionId = newCliSessionId
         self.resumeCliSessionId = resumeCliSessionId
         self.model = model
+        self.appendSystemPromptFile = appendSystemPromptFile
     }
 }
 

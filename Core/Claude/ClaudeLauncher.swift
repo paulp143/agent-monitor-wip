@@ -34,7 +34,8 @@ public struct ClaudeLauncher: AgentLauncher {
                 project: request.project,
                 sessionId: request.newCliSessionId,
                 resumeSessionId: request.resumeCliSessionId,
-                model: request.model?.rawValue
+                model: request.model?.rawValue,
+                appendSystemPromptFile: request.appendSystemPromptFile
             ),
             environment: environment
         )

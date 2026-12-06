@@ -17,6 +17,7 @@ enum HostNoticeText {
         case .logLimitReached: return "Protokollgrenze erreicht. Ab hier wird nichts mehr gespeichert."
         case .unknownModel: return "Das gespeicherte Modell ist unbekannt. Claude startet mit der Standardauswahl."
         case .autoRuleFailed: return "Die Regel konnte nicht angewendet werden. Bitte selbst entscheiden."
+        case .instructionsNotApplied: return "Die Projektanweisungen wurden nicht übernommen. Die Session läuft ohne sie."
         }
     }
 }

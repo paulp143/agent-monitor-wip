@@ -55,6 +55,9 @@ public actor SessionStore {
     private let deleteWaitTimeout: Duration
     /// The rules and the blocklist (S7). nil: no request is ever answered automatically.
     private let rules: RuleBook?
+    /// Composes the project instructions of a project again, for a resumed session whose prompt file is missing (D16).
+    /// nil: such a session resumes without instructions.
+    private let instructionsSource: (@Sendable (Project) -> SessionInstructions?)?
     /// How long an automatic allow may take before the request is returned to the user (D15).
     private let autoAllowTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
@@ -64,7 +67,8 @@ public actor SessionStore {
 
     public init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
                 now: @escaping @Sendable () -> Date = { Date() },
-                deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil) {
+                deleteWaitTimeout: Duration = .seconds(10), rules: RuleBook? = nil,
+                instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -73,6 +77,7 @@ public actor SessionStore {
         self.logLimit = SessionLogWriter.defaultLimit
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
+        self.instructionsSource = instructionsSource
         self.autoAllowTimeout = .seconds(5)
     }
 
@@ -81,7 +86,8 @@ public actor SessionStore {
     init(directory: SessionDirectory, launcher: any AgentLauncher, redactor: CredentialRedactor,
          now: @escaping @Sendable () -> Date, openLog: @escaping @Sendable (URL) throws(StorageError) -> SessionLogWriter,
          logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10),
-         rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5)) {
+         rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5),
+         instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -90,6 +96,7 @@ public actor SessionStore {
         self.logLimit = logLimit
         self.deleteWaitTimeout = deleteWaitTimeout
         self.rules = rules
+        self.instructionsSource = instructionsSource
         self.autoAllowTimeout = autoAllowTimeout
     }
 
@@ -141,7 +148,10 @@ public actor SessionStore {
     /// if this fails), and launches with `newCliSessionId`. Throws `.storage` if the log or the metadata cannot be
     /// written; nothing is launched then.
     /// A launch failure does not throw: the session exists with `needsYou(error)` and a logged `launchFailed`.
-    public func create(project: Project, name: String?, model: ClaudeModel? = nil) async throws(SessionStoreError) -> SessionID {
+    /// With `instructions`, the prompt file is written first (0600, `launch/<id>.md`) and passed on every launch of the
+    /// session (S8, D16); if the file cannot be written, nothing is launched.
+    public func create(project: Project, name: String?, model: ClaudeModel? = nil,
+                       instructions: SessionInstructions? = nil) async throws(SessionStoreError) -> SessionID {
         let id = SessionID()
         let pending = UUID().uuidString.lowercased()
         let metadata = SessionMetadata(
@@ -152,7 +162,9 @@ public actor SessionStore {
             pendingCliSessionId: pending,
             model: model?.rawValue,
             status: .starting,
-            createdAt: clock()
+            createdAt: clock(),
+            usesProjectInstructions: instructions == nil ? nil : true,
+            instructionsDigest: instructions?.digest
         )
         let log: SessionLogWriter
         do {
@@ -160,18 +172,32 @@ public actor SessionStore {
         } catch {
             throw .storage(error)
         }
+        var promptPath: String?
+        if let instructions {
+            do {
+                promptPath = try LaunchPromptFile.write(instructions.text, for: id, in: directory)
+            } catch {
+                log.close()
+                _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
+                throw .storage(error)
+            }
+        }
         do {
             try MetadataFile.write(metadata, in: directory)
         } catch {
             log.close()
             // Best effort: without metadata the log is an orphan, which restore skips anyway.
             _ = unlink(directory.logURL(for: id).path(percentEncoded: false))
+            try? LaunchPromptFile.remove(for: id, in: directory)
             throw .storage(error)
         }
         let entry = Entry(metadata: metadata, state: SessionState(), log: log)
         entries[id] = entry
         // `launch` publishes the first snapshot, with the process already marked as live.
-        await launch(LaunchRequest(project: project, newCliSessionId: pending, model: model), id: id)
+        await launch(
+            LaunchRequest(project: project, newCliSessionId: pending, model: model, appendSystemPromptFile: promptPath),
+            id: id
+        )
         return id
     }
 
@@ -281,6 +307,11 @@ public actor SessionStore {
         } catch {
             throw .storage(error)
         }
+        do {
+            try LaunchPromptFile.remove(for: id, in: directory)
+        } catch {
+            Self.logger.error("Removing the prompt file failed: \(String(describing: error), privacy: .public)")
+        }
         entry.log?.close()
         entry.log = nil
         for failure in failures {
@@ -352,13 +383,37 @@ public actor SessionStore {
             project: entry.metadata.project,
             newCliSessionId: cliId == nil ? pendingId : nil,
             resumeCliSessionId: cliId,
-            model: launchModel(for: entry)
+            model: launchModel(for: entry),
+            appendSystemPromptFile: promptFileForLaunch(entry, id: id)
         )
         await launch(request, id: id)
         guard let handle = entry.handle else {
             throw .agent("Claude could not be started.")
         }
         return handle
+    }
+
+    /// The prompt file a launch of a session passes (D16). The file written at create is used as it is. If it is
+    /// missing, the instructions are composed again and written only if their digest is the approved one; otherwise
+    /// the session starts without instructions and `host.instructionsNotApplied` is published. Never silently.
+    private func promptFileForLaunch(_ entry: Entry, id: SessionID) -> String? {
+        guard entry.metadata.usesProjectInstructions == true else { return nil }
+        let path = directory.promptFileURL(for: id).path(percentEncoded: false)
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
+            return path
+        }
+        guard let recomposed = instructionsSource?(entry.metadata.project),
+              recomposed.digest == entry.metadata.instructionsDigest else {
+            publishWarning(.init(message: "The project instructions were not applied.", code: HostNoticeCode.instructionsNotApplied.rawValue), entry)
+            return nil
+        }
+        do {
+            return try LaunchPromptFile.write(recomposed.text, for: id, in: directory)
+        } catch {
+            publishWarning(.init(message: "The project instructions were not applied.", code: HostNoticeCode.instructionsNotApplied.rawValue), entry)
+            return nil
+        }
     }
 
     /// The stored model of a session. A value this version does not know starts without `--model` (the CLI default),

@@ -1226,4 +1226,78 @@ struct SessionStoreTests {
         }
         #expect(fake.autoAllows.isEmpty)
     }
+
+    // MARK: - Project instructions (S8, D16)
+
+    /// A store whose resume recomposes the instructions with `digest`; `instructionsDigest` of the session is `digest-a`.
+    private func makeInstructionsFixture(recomposedDigest: String) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            instructionsSource: { _ in SessionInstructions(text: "Neu.", digest: recomposedDigest) }
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: Project(directory: root)
+        )
+    }
+
+    private func promptPath(_ fixture: Fixture, _ id: SessionID) -> String {
+        fixture.directory.promptFileURL(for: id).path(percentEncoded: false)
+    }
+
+    @Test("create writes a 0600 prompt file and passes its path")
+    func createWritesPromptFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "Antworte knapp.")
+        #expect(try StorageTestSupport.permissions(of: path) == 0o600)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == path)
+    }
+
+    @Test("resume passes the same file")
+    func resumePassesSameFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == promptPath(fixture, id))
+    }
+
+    @Test("a recomposed file with another digest is not passed without trust")
+    func recomposedFileWithOtherDigestIsNotPassed() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-b")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        // The file is gone (for example after a restore on another machine): it must be recomposed and trusted again.
+        try FileManager.default.removeItem(atPath: path)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == nil)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test("delete removes the prompt file")
+    func deleteRemovesPromptFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        try await stopSession(fixture, id)
+        try await fixture.store.delete(id)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
 }

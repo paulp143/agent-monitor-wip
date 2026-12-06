@@ -74,6 +74,13 @@ Amendment 2026-12-04 (S3 security review): known residual risk of `disable-libra
   - linking Core statically into the app (the Debug debug dylib would still need the entitlement)
 - **Open (user decision pending):** which mitigation to adopt, and when.
 
+Amendment 2026-12-06 (local certificate, supplements the amendments above): local builds can sign with a self-made
+certificate in the login keychain. It is set in `Config/Local.xcconfig`, which is not in git; the committed default
+stays ad hoc, as on CI. Reason: an ad hoc signature changes with every build, so macOS privacy grants are lost; a
+certificate keeps the code identity stable across rebuilds. Measured on 2026-12-06: the certificate has no Team ID,
+so the entitlement `disable-library-validation` stays required; without it both Debug and Release fail with "different
+Team IDs". The entitlement set does not change.
+
 ## D12: Clearing the "needs you" marker (2026-12-04, refines D3)
 Opening the chat (`acknowledge`) clears the markers that the user has seen:
 - turn end, error and crash are cleared.

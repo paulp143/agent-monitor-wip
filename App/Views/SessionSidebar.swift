@@ -8,11 +8,12 @@ struct SessionSidebar: View {
     @State private var renaming: SessionSnapshot?
     @State private var newName = ""
     @State private var deleting: SessionSnapshot?
+    @State private var settingsProject: Project?
 
     var body: some View {
         List(selection: $model.selection) {
             ForEach(model.groups) { group in
-                Section(group.project.displayName) {
+                Section {
                     ForEach(group.sessions) { snapshot in
                         SessionRow(snapshot: snapshot)
                             .tag(snapshot.id)
@@ -34,8 +35,16 @@ struct SessionSidebar: View {
                                 .help(snapshot.hasLiveProcess ? "Zuerst stoppen" : "")
                             }
                     }
+                } header: {
+                    Text(group.project.displayName)
+                        .contextMenu {
+                            Button("Projekteinstellungen…") { settingsProject = group.project }
+                        }
                 }
             }
+        }
+        .sheet(item: $settingsProject) { project in
+            ProjectSettingsSheet(model: model, project: project)
         }
         .safeAreaInset(edge: .bottom) {
             if let notice = RestoreNoticeText.skipped(count: model.skippedOnRestore) {

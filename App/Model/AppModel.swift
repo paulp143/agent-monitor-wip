@@ -48,6 +48,7 @@ final class AppModel {
 
     @ObservationIgnored private let store: SessionStore?
     @ObservationIgnored private let rules: RuleBook?
+    @ObservationIgnored private let dataRoot: URL
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var trigger = NotificationTrigger()
@@ -56,6 +57,7 @@ final class AppModel {
         let base = ProcessInfo.processInfo.environment
         let ruleBook = RuleBook(root: environment.dataRoot)
         self.rules = ruleBook
+        self.dataRoot = environment.dataRoot
         do {
             let directory = try SessionDirectory.open(root: environment.dataRoot)
             let launcher = ClaudeLauncher(
@@ -64,8 +66,13 @@ final class AppModel {
                 account: UserAccount.current(),
                 configuredPath: environment.claudePath
             )
-            self.store = SessionStore(directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base),
-                                      rules: ruleBook)
+            self.store = SessionStore(
+                directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base),
+                rules: ruleBook,
+                instructionsSource: { project in
+                    ProjectInstructionsLoader.instructions(for: project, userBlocklist: Self.confirmedBlocklist(ruleBook))
+                }
+            )
         } catch {
             self.store = nil
             self.storageError = Self.storageMessage(for: error)
@@ -109,7 +116,61 @@ final class AppModel {
     // MARK: - Commands
 
     /// Creates a session in `folder`. Refuses protected folders (Q6). On success the new chat is selected.
-    func createSession(in folder: URL, name: String?, model: ClaudeModel? = nil) async throws {
+    /// The confirmed user blocklist (S7), or nil if none is confirmed. Project contexts are checked against it.
+    nonisolated static func confirmedBlocklist(_ rules: RuleBook) -> Blocklist? {
+        if case .confirmed(let blocklist) = rules.blocklistState { return blocklist }
+        return nil
+    }
+
+    /// The project's instructions as a new session would use them, or nil (S8).
+    func instructions(for project: Project) -> SessionInstructions? {
+        ProjectInstructionsLoader.instructions(for: project, userBlocklist: rules.flatMap(Self.confirmedBlocklist))
+    }
+
+    /// The project's `.sylvr` content with the status of each file (S8).
+    func projectConfig(for project: Project) -> ProjectConfig {
+        let blocklist = rules.flatMap(Self.confirmedBlocklist) ?? Blocklist(draftVersion: Blocklist.currentDraftVersion, entries: [])
+        return ProjectConfig.load(project, blocklist: blocklist)
+    }
+
+    /// Writes `.sylvr/instructions.md`. Errors are German texts (S8).
+    func saveInstructions(_ text: String, for project: Project) throws(UserFacingError) {
+        do {
+            try ProjectConfigWriter.writeInstructions(text, in: project)
+        } catch {
+            throw UserFacingError(message: ProjectText.writeError(error))
+        }
+    }
+
+    /// Writes `.sylvr/context.json` with the given relative paths, in order (S8).
+    func saveContextFiles(_ paths: [String], for project: Project) throws(UserFacingError) {
+        do {
+            try ProjectConfigWriter.writeContextFiles(paths, in: project)
+        } catch {
+            throw UserFacingError(message: ProjectText.writeError(error))
+        }
+    }
+
+    /// True if the user approved exactly these instructions for the project (S8, trust gate). An unreadable trust file
+    /// counts as not approved, so the user is asked.
+    func isTrusted(_ instructions: SessionInstructions, for project: Project) -> Bool {
+        guard let trust = try? ProjectTrustFile.load(root: dataRoot) else { return false }
+        return trust.isTrusted(instructions.digest, for: project)
+    }
+
+    /// Records the approval of these instructions for the project (S8).
+    func approve(_ instructions: SessionInstructions, for project: Project) throws(UserFacingError) {
+        do {
+            var trust = try ProjectTrustFile.load(root: dataRoot)
+            trust.approve(instructions.digest, for: project)
+            try ProjectTrustFile.save(trust, root: dataRoot)
+        } catch {
+            throw UserFacingError(message: "Die Freigabe konnte nicht gespeichert werden.")
+        }
+    }
+
+    func createSession(in folder: URL, name: String?, model: ClaudeModel? = nil,
+                       instructions: SessionInstructions? = nil) async throws {
         let project = Project(directory: folder)
         guard !ProtectedLocations.isProtected(project.path, home: NSHomeDirectory()) else {
             throw UserFacingError(message: "Dieser Ordner ist geschützt. Bitte einen Ordner außerhalb von Schreibtisch, Dokumente und Downloads wählen.")
@@ -119,7 +180,7 @@ final class AppModel {
         }
         await notifier.requestAuthorizationIfNeeded()
         do {
-            selection = try await store.create(project: project, name: name, model: model)
+            selection = try await store.create(project: project, name: name, model: model, instructions: instructions)
         } catch {
             throw UserFacingError(message: Self.message(for: error))
         }

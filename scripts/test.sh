@@ -17,8 +17,10 @@ DIAG_PATTERN='^/.+:[0-9]+:[0-9]+: (error|warning): |^(xcodebuild: )?error: |^\*\
 "$ROOT/scripts/tests/check-core-imports.test.sh" >/dev/null
 "$ROOT/scripts/tests/run-lib.test.sh" >/dev/null
 "$ROOT/scripts/tests/check-fixtures.test.sh" >/dev/null
+"$ROOT/scripts/tests/check-control.test.sh" >/dev/null
 "$ROOT/scripts/check-core-imports.sh"
 "$ROOT/scripts/check-fixtures.sh"
+"$ROOT/scripts/check-control.sh"
 
 RUN_DIR="$(amw_new_run_dir "$ROOT" test)"
 LOG="$RUN_DIR/test.log"

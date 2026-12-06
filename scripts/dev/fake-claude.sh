@@ -2,7 +2,8 @@
 # Fake `claude` for the S5 run check (--claude-path). Never shipped, not in the app bundle.
 # Reads --session-id <id> or --resume <id> from argv (else a fixed UUID). Per stdin line it emits system/init,
 # one assistant text and a result. A prompt containing "erlaubnis" first asks for permission (can_use_tool) and
-# waits for the control_response line. Exits 0 on stdin EOF.
+# waits for the control_response line. The command is the text after "erlaubnis: " up to the next double quote
+# (default "echo fake"). Exits 0 on stdin EOF.
 id="11111111-1111-4111-8111-111111111111"
 model="default"
 prev=""
@@ -19,7 +20,9 @@ while IFS= read -r line; do
     printf '%s\n' "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"model\":\"$model\",\"cwd\":\"$PWD\",\"tools\":[],\"permissionMode\":\"default\"}"
     case "$line" in
         *erlaubnis*)
-            printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"fake-req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"tool_use_id\":\"fake-tool-1\",\"input\":{\"command\":\"echo fake\"}}}"
+            cmd=$(printf '%s' "$line" | sed -n 's/.*erlaubnis: *\([^"]*\)".*/\1/p')
+            [ -n "$cmd" ] || cmd="echo fake"
+            printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"fake-req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"tool_use_id\":\"fake-tool-1\",\"input\":{\"command\":\"$cmd\"}}}"
             IFS= read -r answer
             ;;
     esac

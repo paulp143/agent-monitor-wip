@@ -38,7 +38,8 @@ public enum ProjectFileReader {
             return .failure(.outsideProject)
         }
         let path = project.path + "/" + canonical
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW)
+        // O_NONBLOCK keeps open(2) from waiting on a FIFO without a writer; it is cleared again below.
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else {
             return .failure(errno == ENOENT ? .notFound : .unreadable)
         }
@@ -47,6 +48,8 @@ public enum ProjectFileReader {
         guard fstat(descriptor, &info) == 0 else { return .failure(.unreadable) }
         guard info.st_mode & S_IFMT == S_IFREG else { return .failure(.notRegularFile) }
         guard info.st_size <= limit else { return .failure(.tooLarge) }
+        let flags = fcntl(descriptor, F_GETFL)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) == 0 else { return .failure(.unreadable) }
         // One byte more than the limit, so a file that grew after `fstat` is still refused.
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
         let data = handle.readData(ofLength: limit + 1)

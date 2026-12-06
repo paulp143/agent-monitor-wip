@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import AgentMonitorCore
@@ -67,5 +68,14 @@ import Testing
         defer { StorageTestSupport.remove(base) }
         try FileManager.default.createDirectory(atPath: project.path + "/folder", withIntermediateDirectories: true)
         #expect(ProjectFileReader.read("folder", in: project, limit: 1024) == .failure(.notRegularFile))
+    }
+
+    @Test("a FIFO is refused without blocking", .timeLimit(.minutes(1)))
+    func aFIFOIsRefusedWithoutBlocking() throws {
+        let (base, project, _) = try makeRoot()
+        defer { StorageTestSupport.remove(base) }
+        // Without O_NONBLOCK, open(2) on a FIFO without a writer blocks forever.
+        #expect(mkfifo(project.path + "/pipe.md", 0o600) == 0)
+        #expect(ProjectFileReader.read("pipe.md", in: project, limit: 1024) == .failure(.notRegularFile))
     }
 }

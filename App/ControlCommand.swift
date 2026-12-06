@@ -12,9 +12,13 @@ enum ControlCommand {
         guard arguments.count >= 2, arguments[1] == argument else { return }
         let result = Mutex<ControlCLIOutput?>(nil)
         let done = DispatchSemaphore(value: 0)
+        // The main thread waits below, so everything that is main-actor isolated is read here, before the wait.
+        // The task must not wait for the main actor: that would deadlock with the semaphore.
         let rest = Array(arguments.dropFirst(2))
+        let dataRoot = AppEnvironment.current(arguments: arguments).dataRoot
+        let allowsDataRoot = allowsDataRootFlag
         Task.detached {
-            let output = await run(rest, arguments: arguments)
+            let output = await run(rest, dataRoot: dataRoot, allowsDataRoot: allowsDataRoot)
             result.withLock { $0 = output }
             done.signal()
         }
@@ -28,11 +32,11 @@ enum ControlCommand {
         exit(output.exitCode)
     }
 
-    nonisolated private static func run(_ rest: [String], arguments: [String]) async -> ControlCLIOutput {
+    nonisolated private static func run(_ rest: [String], dataRoot: URL, allowsDataRoot: Bool) async -> ControlCLIOutput {
         await ControlCLI.run(
             arguments: rest,
-            defaultDataRoot: AppEnvironment.current(arguments: arguments).dataRoot,
-            allowDataRootFlag: allowsDataRootFlag,
+            defaultDataRoot: dataRoot,
+            allowDataRootFlag: allowsDataRoot,
             workingDirectory: FileManager.default.currentDirectoryPath,
             readStdin: { FileHandle.standardInput.readData(ofLength: ControlProtocol.maxTextBytes + 1) }
         )

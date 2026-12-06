@@ -23,13 +23,28 @@ public struct SessionInfo: Sendable, Hashable, Codable {
 }
 
 public struct UserMessage: Sendable, Hashable, Codable {
+    /// The exact text that was sent to Claude. For a skill it is the expanded prompt (S8).
     public var text: String
     /// `true` when the CLI produced the message, for example the notice after an interrupt.
     public var isSynthetic: Bool
+    /// The skill this message ran, as a label for the transcript (S8). `text` is what was sent.
+    public var skill: SkillUse?
 
-    public init(text: String, isSynthetic: Bool = false) {
+    public init(text: String, isSynthetic: Bool = false, skill: SkillUse? = nil) {
         self.text = text
         self.isSynthetic = isSynthetic
+        self.skill = skill
+    }
+}
+
+/// A project skill that a message ran: its name and the arguments after `/name` (S8).
+public struct SkillUse: Sendable, Hashable, Codable {
+    public let name: String
+    public let arguments: String
+
+    public init(name: String, arguments: String) {
+        self.name = name
+        self.arguments = arguments
     }
 }
 

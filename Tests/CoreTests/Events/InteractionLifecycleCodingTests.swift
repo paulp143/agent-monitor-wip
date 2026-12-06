@@ -91,4 +91,14 @@ struct InteractionLifecycleCodingTests {
         #expect(text == "{\"agentKind\":\"claude\",\"raw\":{\"nested\":{\"a\":[true,null]},\"x\":1},\"type\":\"system/status\"}")
         #expect(try decode(UnknownEvent.self, text) == event)
     }
+
+    @Test("skill is optional in userMessage")
+    func skillIsOptionalInUserMessage() throws {
+        // A record without the key (written before S8) decodes with no skill and encodes as before.
+        let old = try decode(UserMessage.self, "{\"isSynthetic\":false,\"text\":\"hallo\"}")
+        #expect(old.skill == nil)
+        #expect(try json(UserMessage(text: "hallo")) == "{\"isSynthetic\":false,\"text\":\"hallo\"}")
+        let withSkill = UserMessage(text: "Prüfe.", isSynthetic: false, skill: SkillUse(name: "review", arguments: "a.swift"))
+        #expect(try decode(UserMessage.self, try json(withSkill)) == withSkill)
+    }
 }

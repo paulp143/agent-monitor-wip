@@ -36,7 +36,7 @@ One record is one line in `<session-id>.jsonl` (D6):
 | kind | payload | origin |
 |---|---|---|
 | `sessionInfo` | `SessionInfo` | agent, once per turn |
-| `userMessage` | `UserMessage` (`isSynthetic`) | user, or the CLI (synthetic) |
+| `userMessage` | `UserMessage` (`isSynthetic`, optional `skill`: `SkillUse { name, arguments }`, S8) | user, or the CLI (synthetic) |
 | `assistantText` | `AssistantText` | agent |
 | `thinking` | `Thinking` (text may be empty) | agent |
 | `toolCall` | `ToolCall` (with `edits`) | agent |
@@ -47,12 +47,13 @@ One record is one line in `<session-id>.jsonl` (D6):
 | `requestResolved` | `RequestResolution` | host (user, auto rule, or app) |
 | `turnEnded` | `TurnEnd` (`outcome`: completed, failed, interrupted) | agent |
 | `agentError` | `AgentError` | agent |
-| `rateLimit` | `RateLimitStatus` | agent |
+| `rateLimit` | `RateLimitStatus` (`status`, `limitType`, `resetsAt`, `windows`, `isUsingOverage`; S8) | agent |
 | `stderr` | `StderrLine` | process |
 | `processStarted` | `ProcessStart` | host |
 | `stopRequested` | `{}` | host |
 | `processExited` | `ProcessExit` | host |
 | `launchFailed` | `LaunchFailure` | host |
+| `modelChanged` | `ModelChange` (`from`: alias or absent for the CLI default, `to`: alias; S8) | host |
 | `unknown` | `UnknownEvent` | adapter or decoder |
 
 Host events are part of the log, so the log is a complete transcript.
@@ -97,7 +98,7 @@ Transitions:
 | `stopRequested` | stopping (unless the process is not running) |
 | `processExited` | not running; `crashed` if the exit was not requested, otherwise cleared |
 | `launchFailed` | not running; `error` |
-| `rateLimit`, `stderr`, `unknown` | no effect |
+| `modelChanged`, `rateLimit`, `stderr`, `unknown` | no effect |
 
 Events after `processExited` change nothing, except that `sessionInfo` may still set the CLI session id.
 

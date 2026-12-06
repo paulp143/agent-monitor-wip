@@ -7,6 +7,7 @@
 id="11111111-1111-4111-8111-111111111111"
 model="default"
 prev=""
+requests=0
 for arg in "$@"; do
     if [ "$prev" = "--session-id" ] || [ "$prev" = "--resume" ]; then
         id="$arg"
@@ -22,7 +23,8 @@ while IFS= read -r line; do
         *erlaubnis*)
             cmd=$(printf '%s' "$line" | sed -n 's/.*erlaubnis: *\([^"]*\)".*/\1/p')
             [ -n "$cmd" ] || cmd="echo fake"
-            printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"fake-req-1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"tool_use_id\":\"fake-tool-1\",\"input\":{\"command\":\"$cmd\"}}}"
+            requests=$((requests + 1))
+            printf '%s\n' "{\"type\":\"control_request\",\"request_id\":\"fake-req-$requests\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"tool_use_id\":\"fake-tool-$requests\",\"input\":{\"command\":\"$cmd\"}}}"
             IFS= read -r answer
             ;;
     esac

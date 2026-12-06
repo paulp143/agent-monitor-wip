@@ -21,6 +21,7 @@ final class FakeAgentSession: AgentSessionHandle {
         var subscribersAtStart: Int?
         var prompts: [String] = []
     var skills: [SkillUse?] = []
+    var controls: [ControlOrigin?] = []
     var modelSwitches: [ClaudeModel] = []
     var modelSwitchOutcome: FakeModelSwitch = .reports("claude-x")
         var responses: [Response] = []
@@ -48,6 +49,7 @@ final class FakeAgentSession: AgentSessionHandle {
     var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
     var prompts: [String] { state.withLock { $0.prompts } }
     var skills: [SkillUse?] { state.withLock { $0.skills } }
+    var controls: [ControlOrigin?] { state.withLock { $0.controls } }
     var modelSwitches: [ClaudeModel] { state.withLock { $0.modelSwitches } }
 
     /// How the next `setModel` answers: the model the CLI reports, a failure, or no answer at all.
@@ -130,16 +132,17 @@ final class FakeAgentSession: AgentSessionHandle {
         }
     }
 
-    func send(prompt: String, skill: SkillUse?) async throws {
+    func send(prompt: String, skill: SkillUse?, control: ControlOrigin?) async throws {
         let error = state.withLock { state -> (any Error)? in
             state.prompts.append(prompt)
             state.skills.append(skill)
+            state.controls.append(control)
             return state.sendError
         }
         if let error { throw error }
-        // As ClaudeSession does, a skill message is published with its label before it is written.
-        if let skill {
-            emit(.userMessage(UserMessage(text: prompt, skill: skill)))
+        // As ClaudeSession does, a skill or control message is published with its label before it is written.
+        if skill != nil || control != nil {
+            emit(.userMessage(UserMessage(text: prompt, skill: skill, control: control)))
         }
     }
 

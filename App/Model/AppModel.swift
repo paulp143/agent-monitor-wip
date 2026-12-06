@@ -2,6 +2,10 @@ import AgentMonitorCore
 import AppKit
 import Foundation
 import Observation
+import os
+
+/// Diagnostics of the control channel (D17). Never logs a path.
+private let controlLog = Logger(subsystem: "local.sylvr.app", category: "control")
 
 /// An error with a message for the user, in German.
 struct UserFacingError: Error {
@@ -49,6 +53,9 @@ final class AppModel {
     private(set) var rulesEnabled = true
 
     @ObservationIgnored private let store: SessionStore?
+    /// Holds the lock of the data root for the life of the app (D6). The control socket is bound under it (D17).
+    @ObservationIgnored private let directory: SessionDirectory?
+    @ObservationIgnored private var controlServer: ControlServer?
     @ObservationIgnored private let rules: RuleBook?
     @ObservationIgnored private let dataRoot: URL
     @ObservationIgnored private var started = false
@@ -62,6 +69,7 @@ final class AppModel {
         self.dataRoot = environment.dataRoot
         do {
             let directory = try SessionDirectory.open(root: environment.dataRoot)
+            self.directory = directory
             let launcher = ClaudeLauncher(
                 locator: .standard(),
                 baseEnvironment: base,
@@ -76,6 +84,7 @@ final class AppModel {
                 }
             )
         } catch {
+            self.directory = nil
             self.store = nil
             self.storageError = Self.storageMessage(for: error)
         }
@@ -99,6 +108,7 @@ final class AppModel {
         }
         await notifier.refreshAuthorization()
         refreshRuleState()
+        startControl()
         do {
             for snapshot in try await store.restore() {
                 snapshots[snapshot.id] = snapshot
@@ -112,6 +122,7 @@ final class AppModel {
 
     /// Stops every running session and returns once they are stopped, or after 10 seconds (D5).
     func quit() async {
+        controlServer?.stop()
         await store?.stopAll(timeout: .seconds(10))
     }
 
@@ -156,8 +167,37 @@ final class AppModel {
     /// True if the user approved exactly these instructions for the project (S8, trust gate). An unreadable trust file
     /// counts as not approved, so the user is asked.
     func isTrusted(_ instructions: SessionInstructions, for project: Project) -> Bool {
-        guard let trust = try? ProjectTrustFile.load(root: dataRoot) else { return false }
+        Self.isTrusted(instructions, for: project, root: dataRoot)
+    }
+
+    /// Whether the user approved these instructions for the project (S8). Read-only (R2).
+    nonisolated static func isTrusted(_ instructions: SessionInstructions, for project: Project, root: URL) -> Bool {
+        guard let trust = try? ProjectTrustFile.load(root: root) else { return false }
         return trust.isTrusted(instructions.digest, for: project)
+    }
+
+    /// The project's instructions as a session started through the control channel would get them (D17).
+    nonisolated static func projectInstructions(_ project: Project, rules: RuleBook?) -> SessionInstructions? {
+        ProjectInstructionsLoader.instructions(for: project, userBlocklist: rules.flatMap { confirmedBlocklist($0) })
+    }
+
+    /// Starts the control channel (D17) on the locked data root. A failure leaves the app usable and says so.
+    private func startControl() {
+        guard let directory, let store else { return }
+        let root = dataRoot
+        let rules = rules
+        let service = SessionControlService(
+            store: store, dataRoot: root,
+            instructions: { project in Self.projectInstructions(project, rules: rules) },
+            isTrusted: { project, instructions in Self.isTrusted(instructions, for: project, root: root) },
+            home: NSHomeDirectory()
+        )
+        do {
+            controlServer = try ControlServer.start(directory: directory, handler: service)
+        } catch {
+            controlLog.error("The control channel did not start: \(String(describing: error), privacy: .public)")
+            transientMessage = "Die Agenten-Steuerung ist nicht verfügbar."
+        }
     }
 
     /// Records the approval of these instructions for the project (S8).

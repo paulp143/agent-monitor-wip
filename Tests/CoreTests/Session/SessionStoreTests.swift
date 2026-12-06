@@ -1070,6 +1070,37 @@ struct SessionStoreTests {
         #expect(try MetadataFile.read(id, in: fixture.directory).status != .needsYou(.permission))
     }
 
+    @Test("switching the rules off while the store runs keeps a matching request pending")
+    func switchingRulesOffAtRuntimeStopsAutoAllow() async throws {
+        // Same instance as the app uses: the switch is set on the rule book the store already holds.
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let book = RuleBook(root: root)
+        try book.add(autoRule("r1", "Bash", "git status", project))
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_330))
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            rules: book
+        )
+        let updates = StreamCollector(store.updates())
+        let id = try await store.create(project: project, name: nil)
+        let fake = try #require(launcher.handles.first)
+
+        try book.setEnabled(false)
+        fake.emit(bashRequest("p1", "git status"))
+        try await updates.waitUntil { updates in
+            snapshots(updates, of: id).contains { $0.status == .needsYou(.permission) }
+        }
+        #expect(fake.autoAllows.isEmpty)
+        #expect(snapshots(updates.snapshot, of: id).last?.pendingRequests.map(\.id) == ["p1"])
+    }
+
     @Test("a blocklisted request stays pending")
     func blocklistedRequestStaysPending() async throws {
         let fixture = try makeAutoFixture { [autoRule("r1", "Bash", "rm x", $0)] }

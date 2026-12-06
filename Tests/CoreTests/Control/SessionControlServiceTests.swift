@@ -369,6 +369,20 @@ struct SessionControlServiceTests {
         #expect(failureCode(response) == .crossProject)
     }
 
+    @Test("a hosted caller gets crossProject for a path that does not exist, an outside caller invalidProject")
+    func hostedCallerLearnsNothingAboutPaths() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        _ = try await fixture.store.create(project: try makeProject(fixture, "a"), name: nil)
+
+        let hosted = await fixture.service.handle(.start(ControlStart(project: "/nonexistent/amw-p6")), from: peer(pid: 4242))
+        let outside = await fixture.service.handle(.start(ControlStart(project: "/nonexistent/amw-p6")), from: peer(pid: 999))
+
+        #expect(failureCode(hosted) == .crossProject)
+        #expect(failureCode(outside) == .invalidProject)
+    }
+
     // MARK: - send
 
     private func sent(_ response: ControlResponse) -> Bool? {

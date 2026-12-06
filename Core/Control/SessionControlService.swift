@@ -90,8 +90,17 @@ public final class SessionControlService: ControlHandler {
     /// Starts a session through the UI's create path (R4). Project instructions are used only when the project already
     /// trusts them; trust is read here and never written (R2).
     private func startSession(_ start: ControlStart, from peer: ControlPeer) async throws(ControlError) -> ControlResult {
-        let project = try validatedProject(start.project)
         let caller = await callerScope(of: peer)
+        let project: Project
+        do throws(ControlError) {
+            project = try validatedProject(start.project)
+        } catch {
+            // A hosted caller learns nothing about the path: every refusal reads as the project boundary (R16).
+            guard caller.session == nil else {
+                throw ControlError(.crossProject, "A hosted agent can only start sessions in its own project.")
+            }
+            throw error
+        }
         guard mayAccess(project: project.path, from: caller) else {
             throw ControlError(.crossProject, "A hosted agent can only start sessions in its own project.")
         }

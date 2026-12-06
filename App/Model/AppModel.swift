@@ -108,7 +108,6 @@ final class AppModel {
         }
         await notifier.refreshAuthorization()
         refreshRuleState()
-        startControl()
         do {
             for snapshot in try await store.restore() {
                 snapshots[snapshot.id] = snapshot
@@ -118,6 +117,8 @@ final class AppModel {
         } catch {
             transientMessage = Self.message(for: error)
         }
+        // After the restore, so a control call never sees a stopped session that is about to be restored (D17).
+        startControl()
     }
 
     /// Stops every running session and returns once they are stopped, or after 10 seconds (D5).

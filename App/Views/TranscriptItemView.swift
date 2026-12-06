@@ -110,7 +110,6 @@ struct TranscriptItemView: View {
         return "Modell gewechselt: \(name(from)) → \(name(to))"
     }
 
-    /// „/name arguments“, the label of a skill message.
     /// Where a message came from: the control channel, and the session that sent it when that session is known (D17).
     static func controlLabel(_ origin: ControlOrigin, model: AppModel) -> String {
         guard let caller = origin.callerSession, let name = model.snapshots[caller]?.metadata.name else {
@@ -119,6 +118,7 @@ struct TranscriptItemView: View {
         return "Von Session „\(name)“ über die CLI gesendet"
     }
 
+    /// „/name arguments“, the label of a skill message.
     static func skillLabel(_ skill: SkillUse) -> String {
         "/\(skill.name) \(skill.arguments)".trimmingCharacters(in: .whitespaces)
     }

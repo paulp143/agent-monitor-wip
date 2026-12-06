@@ -6,7 +6,9 @@ import Testing
 @Suite("SessionControlService", .timeLimit(.minutes(1)))
 struct SessionControlServiceTests {
     private struct Fixture {
+        /// The scratch folder of the test: it holds `data/` (the data root) and `projects/`.
         let root: URL
+        let dataRoot: URL
         let directory: SessionDirectory
         let launcher: FakeLauncher
         let store: SessionStore
@@ -18,7 +20,8 @@ struct SessionControlServiceTests {
     /// ancestry of a peer is its own pid, so a peer whose pid is a session's process is that session's caller.
     private func makeFixture() throws -> Fixture {
         let root = try StorageTestSupport.makeScratchFolder()
-        let directory = try SessionDirectory.open(root: root)
+        let dataRoot = root.appending(path: "data", directoryHint: .isDirectory)
+        let directory = try SessionDirectory.open(root: dataRoot)
         let launcher = FakeLauncher()
         let store = SessionStore(
             directory: directory,
@@ -32,19 +35,33 @@ struct SessionControlServiceTests {
             autoAllowTimeout: .seconds(5)
         )
         let service = SessionControlService(
-            store: store, dataRoot: root,
+            store: store, dataRoot: dataRoot,
             instructions: { _ in nil },
             isTrusted: { _, _ in false },
             home: "/Users/tester",
             ancestry: { [$0] }
         )
-        return Fixture(root: root, directory: directory, launcher: launcher, store: store,
+        return Fixture(root: root, dataRoot: dataRoot, directory: directory, launcher: launcher, store: store,
                        updates: StreamCollector(store.updates()), service: service)
     }
 
-    /// A project folder inside the fixture root. Its path is canonical, as the store records it.
+    /// A second service on the same store, with its own home, instructions, trust and start budget.
+    private func makeService(_ fixture: Fixture, home: String = "/Users/tester",
+                             instructions: SessionInstructions? = nil, trusted: Bool = false,
+                             startsPerMinute: Int = 5) -> SessionControlService {
+        SessionControlService(
+            store: fixture.store, dataRoot: fixture.dataRoot,
+            instructions: { _ in instructions },
+            isTrusted: { _, _ in trusted },
+            home: home,
+            ancestry: { [$0] },
+            startsPerMinute: startsPerMinute
+        )
+    }
+
+    /// A project folder outside the data root, under the scratch folder. Its path is canonical, as the store records it.
     private func makeProject(_ fixture: Fixture, _ name: String) throws -> Project {
-        let url = fixture.root.appending(path: name, directoryHint: .isDirectory)
+        let url = fixture.root.appending(path: "projects/\(name)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return Project(directory: url)
     }
@@ -194,6 +211,160 @@ struct SessionControlServiceTests {
         let other = try await fixture.store.create(project: try makeProject(fixture, "b"), name: nil)
 
         let response = await fixture.service.handle(.read(ControlRead(session: other)), from: peer(pid: 4242))
+
+        #expect(failureCode(response) == .crossProject)
+    }
+
+    // MARK: - start
+
+    private func started(_ response: ControlResponse) -> (summary: ControlSessionSummary, use: InstructionsUse)? {
+        if case .ok(.started(let summary, let use)) = response { return (summary, use) }
+        return nil
+    }
+
+    @Test("start gives the same launch request as a direct create")
+    func startSameAsDirectCreate() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        _ = try await fixture.store.create(project: project, name: nil)
+
+        let response = await fixture.service.handle(
+            .start(ControlStart(project: project.path)), from: peer())
+
+        #expect(started(response) != nil)
+        let requests = fixture.launcher.requests
+        #expect(requests.count == 2)
+        #expect(requests[1].project == requests[0].project)
+        #expect(requests[1].model == requests[0].model)
+        #expect(requests[1].appendSystemPromptFile == requests[0].appendSystemPromptFile)
+    }
+
+    @Test("a protected folder is refused")
+    func protectedFolderRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let downloads = fixture.root.appending(path: "Downloads/work", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let service = makeService(fixture, home: fixture.root.path(percentEncoded: false))
+
+        let response = await service.handle(.start(ControlStart(project: downloads.path(percentEncoded: false))), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
+    }
+
+    @Test("a folder inside the data root is refused")
+    func dataRootRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let inside = fixture.dataRoot.appending(path: "sub", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+
+        let response = await fixture.service.handle(.start(ControlStart(project: inside.path(percentEncoded: false))), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
+    }
+
+    @Test("a missing or relative project is refused")
+    func missingOrRelativeRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let missing = await fixture.service.handle(.start(ControlStart(project: "/nonexistent/amw-p6")), from: peer())
+        let relative = await fixture.service.handle(.start(ControlStart(project: "relative/folder")), from: peer())
+
+        #expect(failureCode(missing) == .invalidProject)
+        #expect(failureCode(relative) == .invalidProject)
+    }
+
+    @Test("a symlinked project path is canonicalized")
+    func symlinkCanonicalized() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let target = try makeProject(fixture, "real")
+        let link = fixture.root.appending(path: "projects/link").path(percentEncoded: false)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target.path)
+
+        let response = await fixture.service.handle(.start(ControlStart(project: link)), from: peer())
+
+        #expect(started(response)?.summary.project == target.path)
+    }
+
+    @Test("an untrusted project starts without instructions and reports notTrusted")
+    func untrustedStartsWithoutInstructions() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, instructions: SessionInstructions(text: "Be brief.", digest: "d1"), trusted: false)
+
+        let response = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+
+        #expect(started(response)?.use == .notTrusted)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == nil)
+    }
+
+    @Test("a trusted project passes the same prompt file as the UI path")
+    func trustedPassesPromptFile() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, instructions: SessionInstructions(text: "Be brief.", digest: "d1"), trusted: true)
+
+        let response = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+
+        #expect(started(response)?.use == .applied)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile != nil)
+    }
+
+    @Test("start never writes the trust file")
+    func startNeverWritesTrust() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, instructions: SessionInstructions(text: "Be brief.", digest: "d1"), trusted: false)
+
+        _ = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+
+        let trustFile = fixture.dataRoot.appending(path: "project-trust.json").path(percentEncoded: false)
+        #expect(!FileManager.default.fileExists(atPath: trustFile))
+    }
+
+    @Test("the sixth start within a minute is rate limited")
+    func sixthStartRateLimited() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+
+        var responses: [ControlResponse] = []
+        for _ in 0..<6 {
+            responses.append(await fixture.service.handle(.start(ControlStart(project: project.path)), from: peer()))
+        }
+
+        #expect(responses.prefix(5).allSatisfy { started($0) != nil })
+        #expect(failureCode(responses[5]) == .rateLimited)
+    }
+
+    @Test("a name with a line break is invalidName")
+    func nameWithLineBreakRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+
+        let response = await fixture.service.handle(
+            .start(ControlStart(project: project.path, name: "first\nsecond")), from: peer())
+
+        #expect(failureCode(response) == .invalidName)
+    }
+
+    @Test("a hosted caller cannot start in another project")
+    func hostedCallerCannotStartElsewhere() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        _ = try await fixture.store.create(project: try makeProject(fixture, "a"), name: nil)
+        let other = try makeProject(fixture, "b")
+
+        let response = await fixture.service.handle(.start(ControlStart(project: other.path)), from: peer(pid: 4242))
 
         #expect(failureCode(response) == .crossProject)
     }

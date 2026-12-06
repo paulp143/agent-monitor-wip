@@ -49,7 +49,9 @@ public final class SessionControlService: ControlHandler {
                 return .ok(.sessions(try await list(from: peer)))
             case .read(let read):
                 return .ok(try await readRecords(read, from: peer))
-            case .start, .send:
+            case .start(let start):
+                return .ok(try await startSession(start, from: peer))
+            case .send:
                 throw ControlError(.internalError, "This command is not implemented yet.")
             }
         } catch {
@@ -83,6 +85,80 @@ public final class SessionControlService: ControlHandler {
         let records = ControlRecordFilter.apply(loaded.contents.records, tail: read.tail, includeAll: read.includeAll)
         return .records(session: read.session, records: records,
                         truncatedHead: loaded.contents.truncatedHead, skippedLines: loaded.contents.skippedLines)
+    }
+
+    /// Starts a session through the UI's create path (R4). Project instructions are used only when the project already
+    /// trusts them; trust is read here and never written (R2).
+    private func startSession(_ start: ControlStart, from peer: ControlPeer) async throws(ControlError) -> ControlResult {
+        let project = try validatedProject(start.project)
+        let caller = await callerScope(of: peer)
+        guard mayAccess(project: project.path, from: caller) else {
+            throw ControlError(.crossProject, "A hosted agent can only start sessions in its own project.")
+        }
+        let name = try validatedName(start.name)
+        try acceptStart()
+
+        var passed: SessionInstructions?
+        var use = InstructionsUse.none
+        if let configured = instructions(project) {
+            if isTrusted(project, configured) {
+                passed = configured
+                use = .applied
+            } else {
+                use = .notTrusted
+            }
+        }
+        let id: SessionID
+        do {
+            id = try await store.create(project: project, name: name, model: start.model, instructions: passed,
+                                        control: ControlOrigin(callerSession: caller.session))
+        } catch {
+            throw Self.controlError(for: error)
+        }
+        guard let snapshot = await store.snapshots().first(where: { $0.id == id }) else {
+            throw ControlError(.internalError, "The new session is not listed.")
+        }
+        return .started(session: ControlSessionSummary(snapshot: snapshot), instructions: use)
+    }
+
+    /// An absolute path to an existing folder, canonical (D10), outside the protected folders and the data root (R12).
+    private func validatedProject(_ path: String) throws(ControlError) -> Project {
+        let invalid = ControlError(.invalidProject, "The project must be an existing absolute folder.")
+        guard path.hasPrefix("/") else { throw invalid }
+        var info = stat()
+        guard stat(path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else { throw invalid }
+        let project = Project(directory: URL(filePath: path, directoryHint: .isDirectory))
+        let protected = ControlError(.protectedProject, "This folder is protected and cannot be used for a session.")
+        guard !ProtectedLocations.isProtected(project.path, home: home) else { throw protected }
+        let root = Project(directory: dataRoot).path
+        guard project.path != root, !project.path.hasPrefix(root + "/") else { throw protected }
+        return project
+    }
+
+    /// Trims the name; empty means no name. At most 120 characters, no control characters or line breaks (R10).
+    private func validatedName(_ raw: String?) throws(ControlError) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.count <= ControlProtocol.maxNameCharacters,
+              !trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+            throw ControlError(.invalidName, "The name must be at most 120 characters and must not contain line breaks.")
+        }
+        return trimmed
+    }
+
+    /// Counts a start against the window of the last minute (R10). Refused starts do not count.
+    private func acceptStart() throws(ControlError) {
+        let current = now()
+        let allowed = starts.withLock { recent -> Bool in
+            recent = recent.filter { current.timeIntervalSince($0) < 60 }
+            guard recent.count < startsPerMinute else { return false }
+            recent.append(current)
+            return true
+        }
+        guard allowed else {
+            throw ControlError(.rateLimited, "Too many sessions were started in the last minute. Wait and try again.")
+        }
     }
 
     // MARK: - Caller and project boundary (R11, R16)

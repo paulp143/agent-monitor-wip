@@ -9,7 +9,7 @@ struct TranscriptItemView: View {
 
     var body: some View {
         switch item {
-        case .user(_, let text, let isSynthetic, let skill, _):
+        case .user(_, let text, let isSynthetic, let skill, let control):
             HStack {
                 Spacer(minLength: 60)
                 VStack(alignment: .trailing, spacing: 2) {
@@ -41,6 +41,11 @@ struct TranscriptItemView: View {
                     .padding(10)
                     .background(isSynthetic ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(0.15),
                                 in: RoundedRectangle(cornerRadius: 10))
+                    if let control {
+                        Text(Self.controlLabel(control, model: model))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         case .modelChange(_, let from, let to):
@@ -49,7 +54,11 @@ struct TranscriptItemView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
         case .assistant(_, let markdown):
-            MarkdownView(markdown: markdown)
+            if LongAgentText.isLong(markdown) {
+                LongAgentText(markdown: markdown)
+            } else {
+                MarkdownView(markdown: markdown)
+            }
         case .thinking(_, let text):
             ThinkingView(text: text)
         case .tool(_, let call, let result):
@@ -102,6 +111,14 @@ struct TranscriptItemView: View {
     }
 
     /// „/name arguments“, the label of a skill message.
+    /// Where a message came from: the control channel, and the session that sent it when that session is known (D17).
+    static func controlLabel(_ origin: ControlOrigin, model: AppModel) -> String {
+        guard let caller = origin.callerSession, let name = model.snapshots[caller]?.metadata.name else {
+            return "Über die CLI gesendet"
+        }
+        return "Von Session „\(name)“ über die CLI gesendet"
+    }
+
     static func skillLabel(_ skill: SkillUse) -> String {
         "/\(skill.name) \(skill.arguments)".trimmingCharacters(in: .whitespaces)
     }

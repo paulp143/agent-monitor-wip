@@ -69,6 +69,9 @@ public struct ProjectConfig: Sendable, Equatable {
             }
             switch ProjectFileReader.read(relative, in: project, limit: contextBudget) {
             case .success(let text):
+                guard !text.contains(SystemPromptComposer.closingTag) else {
+                    return ContextFile(path: relative, status: .skipped(.refused(.containsMarker)))
+                }
                 let size = text.utf8.count
                 guard size <= remaining else {
                     return ContextFile(path: relative, status: .skipped(.overBudget))

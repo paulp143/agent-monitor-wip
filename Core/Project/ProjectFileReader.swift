@@ -18,6 +18,8 @@ public enum ProjectFileRefusal: Error, Sendable, Hashable {
     case unreadable
     /// Matched by a blocklist Read path (`**/.env*`, `**/*.pem`, `**/id_*`), see `ProjectConfig`.
     case blocked
+    /// Contains the closing tag of the context element, which would end it early in the prompt.
+    case containsMarker
 }
 
 /// Reads a text file inside a project, fail closed (S8 plan §3, D10).

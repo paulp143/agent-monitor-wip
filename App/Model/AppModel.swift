@@ -215,6 +215,11 @@ final class AppModel {
         }
     }
 
+    /// Switches the model of a session (S8). Refusals and failures are shown by the store's notices.
+    func switchModel(_ id: SessionID, to choice: ClaudeModel) {
+        perform { store in try await store.switchModel(id, to: choice) }
+    }
+
     func respond(_ decision: UserDecision, requestId: String, in id: SessionID) {
         perform { store in try await store.respond(to: requestId, in: id, with: decision) }
     }

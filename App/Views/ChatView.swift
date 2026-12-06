@@ -17,6 +17,23 @@ struct ChatView: View {
         .navigationTitle(snapshot.metadata.name)
     }
 
+    /// „Modell: Sonnet ▾“. Switching needs an idle session, or a stopped one, which only changes the stored model (S8).
+    private var modelMenu: some View {
+        let canSwitch = snapshot.canSend || !snapshot.hasLiveProcess
+        return Menu {
+            ForEach(ClaudeModel.allCases, id: \.self) { choice in
+                Button(ModelText.name(choice)) { model.switchModel(snapshot.id, to: choice) }
+            }
+        } label: {
+            Text(ModelText.header(stored: snapshot.metadata.model) + " ▾")
+                .font(.caption)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(!canSwitch)
+        .help(canSwitch ? "" : "Nur möglich, wenn Claude nicht arbeitet.")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
@@ -24,9 +41,7 @@ struct ChatView: View {
                     .font(.title2)
                 Text(snapshot.status.label)
                     .foregroundStyle(.secondary)
-                Text(ModelText.header(stored: snapshot.metadata.model))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                modelMenu
                 Spacer()
                 if snapshot.status == .running {
                     Button("Abbrechen") { model.interrupt(snapshot.id) }

@@ -29,6 +29,46 @@ import Testing
         #expect(accepted.map(\.argumentHint) == .success("<datei>"))
     }
 
+    @Test("hooks refuses the skill")
+    func hooksRefusesSkill() {
+        #expect(skill("name: review\nhooks: PreToolUse") == .failure(.forbiddenKey("hooks")))
+    }
+
+    @Test("permissions refuses the skill")
+    func permissionsRefusesSkill() {
+        #expect(skill("name: review\npermissions: allow") == .failure(.forbiddenKey("permissions")))
+    }
+
+    @Test("model refuses the skill")
+    func modelRefusesSkill() {
+        #expect(skill("name: review\nmodel: opus") == .failure(.forbiddenKey("model")))
+    }
+
+    @Test("mcpServers refuses the skill")
+    func mcpServersRefusesSkill() {
+        #expect(skill("name: review\nmcpServers: x") == .failure(.forbiddenKey("mcpServers")))
+    }
+
+    @Test("context refuses the skill")
+    func contextRefusesSkill() {
+        #expect(skill("name: review\ncontext: fork") == .failure(.forbiddenKey("context")))
+    }
+
+    @Test("agent refuses the skill")
+    func agentRefusesSkill() {
+        #expect(skill("name: review\nagent: general-purpose") == .failure(.forbiddenKey("agent")))
+    }
+
+    @Test("a duplicate key refuses the skill")
+    func duplicateKeyRefusesSkill() {
+        #expect(skill("name: review\ndescription: a\ndescription: b") == .failure(.badFrontmatter))
+    }
+
+    @Test("a file without frontmatter is refused")
+    func withoutFrontmatterRefusesSkill() {
+        #expect(SkillParser.parse(folderName: "review", skillFile: Data("Prüfe den Code.".utf8)) == .failure(.badFrontmatter))
+    }
+
     @Test("a symlinked skill folder outside the project is refused")
     func symlinkedSkillFolderOutsideIsRefused() throws {
         let base = try StorageTestSupport.makeScratchFolder()

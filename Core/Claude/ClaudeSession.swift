@@ -14,6 +14,38 @@ public enum ClaudeSessionError: Error, Sendable, Hashable {
     case decisionDoesNotFit(String)
     /// A line could not be encoded.
     case encodingFailed
+    /// The automatic allow was cancelled while it was still queued. Nothing was written, and the request is still
+    /// pending (S7, D15).
+    case cancelled
+}
+
+/// Decides whether a queued auto-allow may still be written (S7, D15). Cancelling while the job is queued means it
+/// is never written; once the sender has claimed it, the write is on its way and cancelling changes nothing.
+final class WriteGate: Sendable {
+    private enum Phase {
+        case queued, claimed, cancelled
+    }
+
+    private let phase = Mutex(Phase.queued)
+
+    /// Called by the sender before the write. `false` if the job was cancelled while queued; it must not be written.
+    func claim() -> Bool {
+        phase.withLock { phase -> Bool in
+            guard phase == .queued else { return false }
+            phase = .claimed
+            return true
+        }
+    }
+
+    /// Called on cancellation. `true` if the job was still queued, so it will never be written.
+    @discardableResult
+    func cancel() -> Bool {
+        phase.withLock { phase -> Bool in
+            guard phase == .queued else { return false }
+            phase = .cancelled
+            return true
+        }
+    }
 }
 
 /// One Claude Code process in stream-json mode. The session is the only reader of its stdout and stderr, the
@@ -27,7 +59,15 @@ public final class ClaudeSession: Sendable {
     /// One line for the sender, with the callback that reports the write result to the caller.
     private struct Job: Sendable {
         let line: String
+        /// Set for an automatic allow: a job cancelled while queued is skipped and reports `cancelled`.
+        let gate: WriteGate?
         let completion: @Sendable (Result<Void, ClaudeSessionError>) -> Void
+
+        init(line: String, gate: WriteGate? = nil, completion: @escaping @Sendable (Result<Void, ClaudeSessionError>) -> Void) {
+            self.line = line
+            self.gate = gate
+            self.completion = completion
+        }
     }
 
     private struct State {
@@ -110,12 +150,15 @@ public final class ClaudeSession: Sendable {
 
     /// Answers a pending permission request or question. A request is answered once: a second call for the same id
     /// throws `requestNotPending` and writes nothing. A failed write keeps the request pending.
+    /// Internal (D15): the only callers are the user's card actions (`decidedBy: .user`) and `autoAllow`.
     /// - Throws: `requestNotPending`, `decisionDoesNotFit`, `encodingFailed`, `stdinClosed` or `writeFailed`.
-    public func respond(
+    func respond(
         to requestId: String,
         with decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
-        ruleId: String?
+        ruleId: String?,
+        ruleSummary: RuleSummary? = nil,
+        gate: WriteGate? = nil
     ) async throws(ClaudeSessionError) {
         let result: Result<Void, ClaudeSessionError> = await withCheckedContinuation { continuation in
             // Checks, the in-flight mark and the enqueue happen under one lock, so a concurrent second call fails.
@@ -130,8 +173,9 @@ public final class ClaudeSession: Sendable {
                     return .failure(error)
                 }
                 state.inFlight.insert(requestId)
-                let job = Job(line: line) { [self] result in
-                    self.finishResponse(requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId, result: result)
+                let job = Job(line: line, gate: gate) { [self] result in
+                    self.finishResponse(requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId,
+                                        ruleSummary: ruleSummary, result: result)
                     continuation.resume(returning: result)
                 }
                 guard enqueue(job) else {
@@ -266,6 +310,11 @@ public final class ClaudeSession: Sendable {
     /// Writes the queued lines one after another, and reports each result to its caller.
     private func runSender() async {
         for await job in jobStream {
+            if let gate = job.gate, !gate.claim() {
+                // Cancelled while queued: never written, and the in-flight mark is cleared by `finishResponse`.
+                job.completion(.failure(.cancelled))
+                continue
+            }
             let result: Result<Void, ClaudeSessionError>
             do {
                 try await process.send(line: job.line)
@@ -316,12 +365,14 @@ public final class ClaudeSession: Sendable {
         decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
         ruleId: String?,
+        ruleSummary: RuleSummary?,
         result: Result<Void, ClaudeSessionError>
     ) {
         let resolution = state.withLock { state -> RequestResolution? in
             state.inFlight.remove(requestId)
             guard case .success = result, state.mapper.removePending(requestId) != nil else { return nil }
-            return Self.resolution(requestId: requestId, decision: decision, decidedBy: decidedBy, ruleId: ruleId)
+            return Self.resolution(requestId: requestId, decision: decision, decidedBy: decidedBy,
+                                   ruleId: ruleId, ruleSummary: ruleSummary)
         }
         if let resolution {
             events.yield(.requestResolved(resolution))
@@ -355,15 +406,19 @@ public final class ClaudeSession: Sendable {
         requestId: String,
         decision: ClaudeRequestDecision,
         decidedBy: ResolutionSource,
-        ruleId: String?
+        ruleId: String?,
+        ruleSummary: RuleSummary?
     ) -> RequestResolution {
         switch decision {
         case .allow:
-            return RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: decidedBy, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .allowed, decidedBy: decidedBy,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         case .deny(let message):
-            return RequestResolution(requestId: requestId, outcome: .denied, decidedBy: decidedBy, message: message, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .denied, decidedBy: decidedBy, message: message,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         case .answer(let answers):
-            return RequestResolution(requestId: requestId, outcome: .answered, decidedBy: decidedBy, answers: answers, ruleId: ruleId)
+            return RequestResolution(requestId: requestId, outcome: .answered, decidedBy: decidedBy, answers: answers,
+                                     ruleId: ruleId, ruleSummary: ruleSummary)
         }
     }
 

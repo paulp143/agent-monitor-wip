@@ -13,6 +13,8 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 - Leftover `<uuid>.json.<UUID>.tmp` files and `<uuid>.jsonl` logs without a `<uuid>.json` are ignored on load. At
   restore, those older than one hour are removed (S6, OPEN-4). Only names built from a UUID are touched; a log whose
   metadata exists is kept, even if the metadata cannot be decoded.
+- `<root>/rules.json` and `<root>/blocklist.json` hold the auto rules and the blocklist confirmation (S7). Same file rules
+  as the metadata; read rules and formats are in `auto-rules.md`.
 - The metadata holds the model alias of the session (`model`, absent means the CLI default). The key is optional, so
   format version 1 is unchanged.
 

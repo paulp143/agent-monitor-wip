@@ -22,5 +22,8 @@ struct SylvrApp: App {
                     appDelegate.openMainWindow = { openWindow(id: "main") }
                 }
         }
+        Settings {
+            SettingsView(model: model)
+        }
     }
 }

@@ -37,6 +37,15 @@ struct SessionSidebar: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let notice = RestoreNoticeText.skipped(count: model.skippedOnRestore) {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
         .navigationSplitViewColumnWidth(min: 220, ideal: 260)
         .toolbar {
             Button {

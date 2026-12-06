@@ -982,4 +982,248 @@ struct SessionStoreTests {
         let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: metadata.id)).records
         #expect(!logged.contains { if case .hostNotice = $0.event { true } else { false } })
     }
+
+    // MARK: - S7 auto rules (D15)
+
+    /// A store with a rule book on a new scratch folder. The rules are written before the book loads them. The
+    /// blocklist is confirmed unless `confirmed` is false. The project of the store is the scratch folder.
+    private func makeAutoFixture(confirmed: Bool = true, autoAllowTimeout: Duration = .seconds(5),
+                                 rules: (Project) -> [AutoRule]) throws -> Fixture {
+        let root = try StorageTestSupport.makeScratchFolder()
+        let project = Project(directory: root)
+        try RuleFile.saveRules(rules(project), in: root)
+        if confirmed {
+            try RuleFile.confirmBlocklist(in: root, at: Date(timeIntervalSince1970: 1_796_379_330))
+        }
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url) },
+            logLimit: SessionLogWriter.defaultLimit,
+            deleteWaitTimeout: .seconds(10),
+            rules: RuleBook(root: root),
+            autoAllowTimeout: autoAllowTimeout
+        )
+        return Fixture(
+            root: root, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: project
+        )
+    }
+
+    private func autoRule(_ id: String, _ tool: String, _ pattern: String, _ project: Project) -> AutoRule {
+        AutoRule(id: id, toolName: tool, pattern: pattern, scope: .project(project),
+                 createdAt: Date(timeIntervalSince1970: 1_796_379_000))
+    }
+
+    private func bashRequest(_ id: String, _ command: String) -> AgentEvent {
+        .permissionRequest(PermissionRequest(id: id, toolName: "Bash", toolCallId: "t-\(id)", input: ["command": .string(command)]))
+    }
+
+    /// The snapshots of one session, in order.
+    private func snapshots(_ updates: [SessionUpdate], of id: SessionID) -> [SessionSnapshot] {
+        updates.compactMap { update in
+            if case .snapshot(let snapshot) = update, snapshot.metadata.id == id { return snapshot }
+            return nil
+        }
+    }
+
+    /// The number of `host.autoRuleFailed` notices of one session. They are published, not logged.
+    private func autoRuleFailures(_ updates: [SessionUpdate], of id: SessionID) -> Int {
+        records(updates, of: id).filter { entry in
+            if case .hostNotice(let error) = entry.record.event {
+                return error.code == HostNoticeCode.autoRuleFailed.rawValue
+            }
+            return false
+        }.count
+    }
+
+    @Test("a matching rule auto-allows and no snapshot shows needsYou(permission)")
+    func matchingRuleAutoAllows() async throws {
+        let fixture = try makeAutoFixture { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { entry in
+                if case .requestResolved = entry.record.event { return true }
+                return false
+            }
+        }
+
+        let all = fixture.updates.snapshot
+        #expect(!snapshots(all, of: id).contains { $0.status == .needsYou(.permission) })
+        #expect(!snapshots(all, of: id).contains { $0.pendingRequests.contains { $0.id == "p1" } })
+        #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        let resolutions = logged.compactMap { record -> RequestResolution? in
+            if case .requestResolved(let resolution) = record.event { return resolution }
+            return nil
+        }
+        #expect(resolutions.map(\.decidedBy) == [.autoRule])
+        #expect(resolutions.first?.ruleSummary == RuleSummary(toolName: "Bash", pattern: "git status", scope: .project))
+        #expect(try MetadataFile.read(id, in: fixture.directory).status != .needsYou(.permission))
+    }
+
+    @Test("switching the rules off while the store runs keeps a matching request pending")
+    func switchingRulesOffAtRuntimeStopsAutoAllow() async throws {
+        // Same instance as the app uses: the switch is set on the rule book the store already holds.
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let book = RuleBook(root: root)
+        try book.add(autoRule("r1", "Bash", "git status", project))
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_330))
+        let directory = try SessionDirectory.open(root: root)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            rules: book
+        )
+        let updates = StreamCollector(store.updates())
+        let id = try await store.create(project: project, name: nil)
+        let fake = try #require(launcher.handles.first)
+
+        try book.setEnabled(false)
+        fake.emit(bashRequest("p1", "git status"))
+        try await updates.waitUntil { updates in
+            snapshots(updates, of: id).contains { $0.status == .needsYou(.permission) }
+        }
+        #expect(fake.autoAllows.isEmpty)
+        #expect(snapshots(updates.snapshot, of: id).last?.pendingRequests.map(\.id) == ["p1"])
+    }
+
+    @Test("a blocklisted request stays pending")
+    func blocklistedRequestStaysPending() async throws {
+        let fixture = try makeAutoFixture { [autoRule("r1", "Bash", "rm x", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(bashRequest("p1", "rm x"))
+        try await fixture.updates.waitUntil { updates in
+            snapshots(updates, of: id).contains { $0.status == .needsYou(.permission) }
+        }
+        #expect(fake.autoAllows.isEmpty)
+        #expect(snapshots(fixture.updates.snapshot, of: id).last?.pendingRequests.map(\.id) == ["p1"])
+    }
+
+    @Test("a failed autoAllow returns the request to the user with autoRuleFailed")
+    func failedAutoAllowReturnsToUser() async throws {
+        let fixture = try makeAutoFixture { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowError: FakeLauncher.LaunchFailureForTest())
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { autoRuleFailures($0, of: id) == 1 }
+
+        let last = try #require(snapshots(fixture.updates.snapshot, of: id).last)
+        #expect(last.status == .needsYou(.permission))
+        #expect(last.pendingRequests.map(\.id) == ["p1"])
+        #expect(fake.autoAllows.count == 1)
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        #expect(!logged.contains { if case .hostNotice = $0.event { true } else { false } })
+        #expect(try MetadataFile.read(id, in: fixture.directory).status == .needsYou(.permission))
+    }
+
+    @Test("a hanging autoAllow returns the request to the user")
+    func hangingAutoAllowReturnsToUser() async throws {
+        let fixture = try makeAutoFixture(autoAllowTimeout: .milliseconds(50)) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowHangs: true)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { autoRuleFailures($0, of: id) == 1 }
+
+        let last = try #require(snapshots(fixture.updates.snapshot, of: id).last)
+        #expect(last.status == .needsYou(.permission))
+        #expect(last.pendingRequests.map(\.id) == ["p1"])
+    }
+
+    @Test("a hanging autoAllow cancelled by the timeout is never written later")
+    func cancelledAutoAllowIsNeverWrittenLater() async throws {
+        let fixture = try makeAutoFixture(autoAllowTimeout: .milliseconds(50)) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowHangs: true)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { autoRuleFailures($0, of: id) == 1 }
+        try await waitUntilCancelled(fake, count: 1)
+
+        #expect(fake.autoAllows.isEmpty)
+        #expect(!records(fixture.updates.snapshot, of: id).contains { entry in
+            if case .requestResolved = entry.record.event { return true }
+            return false
+        })
+    }
+
+    @Test("an auto-allow that completes after the timeout is recorded once, and a later answer is refused")
+    func lateAutoAllowIsRecordedOnce() async throws {
+        let fixture = try makeAutoFixture(autoAllowTimeout: .milliseconds(50)) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(autoAllowHeld: true)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await waitUntilCancelled(fake, count: 1)
+        // The write is already on its way: the timeout must not hand the request back to the user.
+        fake.releaseHeldAutoAllow()
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { entry in
+                if case .requestResolved = entry.record.event { return true }
+                return false
+            }
+        }
+
+        let all = fixture.updates.snapshot
+        #expect(autoRuleFailures(all, of: id) == 0)
+        #expect(!snapshots(all, of: id).contains { $0.status == .needsYou(.permission) })
+        let logged = try SessionLogReader.read(url: fixture.directory.logURL(for: id)).records
+        let resolutions = logged.compactMap { record -> RequestResolution? in
+            if case .requestResolved(let resolution) = record.event { return resolution }
+            return nil
+        }
+        #expect(resolutions.map(\.decidedBy) == [.autoRule])
+        #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
+        await #expect(throws: SessionStoreError.agent("The request is no longer pending.")) {
+            try await fixture.store.respond(to: "p1", in: id, with: .deny(message: "no"))
+        }
+    }
+
+    /// Polls until the fake saw `count` cancelled auto-allow calls. Bounded, so a missing cancellation fails the test.
+    private func waitUntilCancelled(_ fake: FakeAgentSession, count: Int) async throws {
+        for _ in 0..<400 where fake.autoAllowCancellations < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(fake.autoAllowCancellations >= count)
+    }
+
+    @Test("no rule applies without a confirmed blocklist")
+    func noRuleWithoutConfirmedBlocklist() async throws {
+        let fixture = try makeAutoFixture(confirmed: false) { [autoRule("r1", "Bash", "git status", $0)] }
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        fake.emit(bashRequest("p1", "git status"))
+        try await fixture.updates.waitUntil { updates in
+            snapshots(updates, of: id).contains { $0.status == .needsYou(.permission) }
+        }
+        #expect(fake.autoAllows.isEmpty)
+    }
 }

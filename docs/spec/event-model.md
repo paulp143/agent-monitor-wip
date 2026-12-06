@@ -91,6 +91,7 @@ Transitions:
 | `toolResult` | as above; also removes the pending request with the same tool call id |
 | `permissionRequest`, `question` | alive, turn active; adds the request (a repeated id is ignored) |
 | `requestResolved` | removes the request with that id |
+| `requestResolved` with `decidedBy: autoRule` | as above; `ruleId` and `ruleSummary` (S7) say which rule allowed it, the summary is data only and stays after the rule is deleted |
 | `turnEnded` | turn inactive; pending requests cleared; `failed` gives `error`; other outcomes give `turnEnded`, but do not replace an existing `error` |
 | `agentError` | `error` (unless the process is not running) |
 | `stopRequested` | stopping (unless the process is not running) |

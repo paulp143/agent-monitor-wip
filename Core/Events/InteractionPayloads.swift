@@ -121,14 +121,18 @@ public struct RequestResolution: Sendable, Hashable, Codable {
     public var answers: [String: String]?
     /// D7 auto rule id, if `decidedBy` is `.autoRule`.
     public var ruleId: String?
+    /// What the rule said, if `decidedBy` is `.autoRule` (S7). Kept after the rule is deleted; data only.
+    public var ruleSummary: RuleSummary?
 
     public init(requestId: String, outcome: ResolutionOutcome, decidedBy: ResolutionSource,
-                message: String? = nil, answers: [String: String]? = nil, ruleId: String? = nil) {
+                message: String? = nil, answers: [String: String]? = nil, ruleId: String? = nil,
+                ruleSummary: RuleSummary? = nil) {
         self.requestId = requestId
         self.outcome = outcome
         self.decidedBy = decidedBy
         self.message = message
         self.answers = answers
         self.ruleId = ruleId
+        self.ruleSummary = ruleSummary
     }
 }

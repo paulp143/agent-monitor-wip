@@ -103,3 +103,9 @@ input (this amends Q4); the S7 blocklist is in force and blocklisted requests ne
 is pending in the session; the action carries session and request id and `respond` re-checks that the request is still
 pending; the action has `.authenticationRequired` and is never the default action; the resolution is logged with its
 origin; stale notifications are removed when the request resolves.
+
+## D15: Auto-allow is a host action (2026-12-05, S7, amends the S5 security rules, implements D7)
+A request that an allow rule matches is answered by the app, not by the user. Only the session store does it, only for a permission request, only after the blocklist check, and only with the input that the card shows (no `updatedInput`). It is logged as `requestResolved` with `decidedBy: autoRule`, the rule id and a rule summary, and shown in the transcript as an automatic allow. It is never shown or logged as a user answer. Questions and denies are never automatic. Bash, Read and Edit rules require a pattern (tightens D7). If the blocklist is missing, unreadable or not confirmed, no rule applies and every request asks.
+
+Amended S5 rule ("No auto-answer"):
+> Every `respond` call originates from a user button press on the approval or question card and is logged with `decidedBy: user`. The only exception is the D15 auto-allow (`autoAllow`, `decidedBy: autoRule`). Auto-acknowledge only clears markers.

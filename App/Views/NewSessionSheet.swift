@@ -56,6 +56,7 @@ struct NewSessionSheet: View {
                 TrustSheet(
                     project: Project(directory: folder),
                     instructions: candidate,
+                    skillNames: model.availableSkillNames(for: Project(directory: folder)),
                     onUse: {
                         untrusted = nil
                         approveAndStart(candidate)
@@ -131,12 +132,16 @@ struct NewSessionSheet: View {
         }
     }
 
-    /// „Anweisungen · 2 Kontextdateien“, the summary of what the session will receive.
+    /// „Anweisungen · 2 Kontextdateien · 1 Skill“, the summary of what the session will receive.
     private static func summary(_ config: ProjectConfig) -> String {
         var parts = ["Anweisungen"]
         let included = config.contextFiles.filter { if case .included = $0.status { return true } else { return false } }.count
         if included > 0 {
             parts.append("\(included) Kontextdatei\(included == 1 ? "" : "en")")
+        }
+        let ready = config.skills.filter { if case .ready = $0 { return true } else { return false } }.count
+        if ready > 0 {
+            parts.append("\(ready) Skill\(ready == 1 ? "" : "s")")
         }
         return parts.joined(separator: " · ")
     }

@@ -132,7 +132,7 @@ public final class ClaudeSession: Sendable {
     /// Sends a user prompt. Starts the session if it is not started yet, so `processStarted` precedes the
     /// `userMessage`, which is published before the write and therefore precedes Claude's output.
     /// - Throws: `ClaudeSessionError.stdinClosed` or `.writeFailed` if the write fails; a `hostNotice` is published too.
-    public func send(prompt: String) async throws(ClaudeSessionError) {
+    public func send(prompt: String, skill: SkillUse? = nil) async throws(ClaudeSessionError) {
         start()
         let line: String
         do {
@@ -141,7 +141,7 @@ public final class ClaudeSession: Sendable {
             throw .encodingFailed
         }
         state.withLock { $0.mapper.noteUserPrompt() }
-        events.yield(.userMessage(UserMessage(text: prompt)))
+        events.yield(.userMessage(UserMessage(text: prompt, skill: skill)))
         if case .failure(let error) = await write(line) {
             events.yield(.hostNotice(AgentError(message: "Writing the prompt to Claude failed.", code: HostNoticeCode.stdinWriteFailed.rawValue)))
             throw error

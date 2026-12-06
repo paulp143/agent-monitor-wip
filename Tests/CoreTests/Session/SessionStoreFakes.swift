@@ -20,6 +20,7 @@ final class FakeAgentSession: AgentSessionHandle {
         var subscribeCount = 0
         var subscribersAtStart: Int?
         var prompts: [String] = []
+    var skills: [SkillUse?] = []
         var responses: [Response] = []
         var autoAllows: [AutoAllow] = []
         var interrupts = 0
@@ -44,6 +45,7 @@ final class FakeAgentSession: AgentSessionHandle {
     /// Number of `subscribe()` calls made before `start()` was called; -1 if `start()` was never called.
     var subscribersAtStart: Int { state.withLock { $0.subscribersAtStart ?? -1 } }
     var prompts: [String] { state.withLock { $0.prompts } }
+    var skills: [SkillUse?] { state.withLock { $0.skills } }
     var responses: [Response] { state.withLock { $0.responses } }
     var autoAllows: [AutoAllow] { state.withLock { $0.autoAllows } }
     var interrupts: Int { state.withLock { $0.interrupts } }
@@ -100,12 +102,17 @@ final class FakeAgentSession: AgentSessionHandle {
         }
     }
 
-    func send(prompt: String) async throws {
+    func send(prompt: String, skill: SkillUse?) async throws {
         let error = state.withLock { state -> (any Error)? in
             state.prompts.append(prompt)
+            state.skills.append(skill)
             return state.sendError
         }
         if let error { throw error }
+        // As ClaudeSession does, a skill message is published with its label before it is written.
+        if let skill {
+            emit(.userMessage(UserMessage(text: prompt, skill: skill)))
+        }
     }
 
     func respond(to requestId: String, with decision: UserDecision) async throws {

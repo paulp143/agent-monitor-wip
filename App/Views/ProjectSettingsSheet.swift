@@ -20,6 +20,9 @@ struct ProjectSettingsSheet: View {
             Tab("Kontextdateien", systemImage: "doc.on.doc") {
                 contextTab
             }
+            Tab("Skills", systemImage: "wand.and.stars") {
+                skillsTab
+            }
         }
         .frame(minWidth: 620, minHeight: 460)
         .toolbar {
@@ -89,6 +92,39 @@ struct ProjectSettingsSheet: View {
 
     private static func isIncluded(_ status: ContextFileStatus) -> Bool {
         if case .included = status { return true }
+        return false
+    }
+
+    private var skillsTab: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            List {
+                ForEach(config.skills.indices, id: \.self) { index in
+                    let status = config.skills[index]
+                    HStack {
+                        Text(Self.skillName(status)).fontWeight(.medium)
+                        Spacer()
+                        Text(ProjectText.skillStatus(status))
+                            .font(.caption)
+                            .foregroundStyle(Self.isReady(status) ? .primary : .secondary)
+                    }
+                }
+            }
+            Text("Skills stehen in .sylvr/skills/<name>/SKILL.md. Sie werden erst nach der Freigabe der Anweisungen angeboten.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+
+    private static func skillName(_ status: SkillStatus) -> String {
+        switch status {
+        case .ready(let skill): return skill.name
+        case .refused(let name, _): return name
+        }
+    }
+
+    private static func isReady(_ status: SkillStatus) -> Bool {
+        if case .ready = status { return true }
         return false
     }
 

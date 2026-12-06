@@ -33,6 +33,30 @@ enum ProjectText {
         }
     }
 
+    /// Why a skill is refused, as shown in the Skills tab.
+    static func skillStatus(_ status: SkillStatus) -> String {
+        switch status {
+        case .ready: return "Bereit"
+        case .refused(_, let refusal): return "Abgelehnt: \(skillRefusalText(refusal))"
+        }
+    }
+
+    static func skillRefusalText(_ refusal: SkillRefusal) -> String {
+        switch refusal {
+        case .forbiddenKey("allowed-tools"), .forbiddenKey("allowedTools"): return "vergibt Werkzeugrechte (allowed-tools)"
+        case .forbiddenKey(let key): return "Feld „\(key)“ wird nicht unterstützt"
+        case .unknownKey(let key): return "unbekanntes Feld „\(key)“"
+        case .badFrontmatter: return "Kopfzeilen (frontmatter) nicht lesbar"
+        case .missingName: return "Feld „name“ fehlt"
+        case .invalidName: return "ungültiger Name"
+        case .nameMismatch: return "Name passt nicht zum Ordner"
+        case .file(.tooLarge): return "zu groß"
+        case .file(.outsideProject): return "liegt außerhalb des Projekts"
+        case .file(.notFound): return "SKILL.md fehlt"
+        case .file: return "Datei nicht lesbar"
+        }
+    }
+
     /// Why `.sylvr` could not be written.
     static func writeError(_ error: any Error) -> String {
         switch error as? ProjectConfigWriteError {

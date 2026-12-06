@@ -1289,6 +1289,26 @@ struct SessionStoreTests {
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    @Test("send with a skill logs the skill use")
+    func sendWithSkillLogsSkillUse() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let use = SkillUse(name: "review", arguments: "a.swift")
+        func skillOf(_ event: AgentEvent) -> SkillUse? {
+            if case .userMessage(let message) = event { return message.skill }
+            return nil
+        }
+        try await fixture.store.send("Prüfe a.swift.", skill: use, to: id)
+        let fake = try #require(fixture.launcher.handles.last)
+        #expect(fake.skills == [use])
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { skillOf($0.record.event) == use }
+        }
+        let transcript = try await fixture.store.transcript(id)
+        #expect(transcript.contents.records.compactMap { skillOf($0.event) } == [use])
+    }
+
     @Test("delete removes the prompt file")
     func deleteRemovesPromptFile() async throws {
         let fixture = try makeFixture()

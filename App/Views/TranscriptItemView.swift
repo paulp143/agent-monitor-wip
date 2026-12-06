@@ -9,7 +9,7 @@ struct TranscriptItemView: View {
 
     var body: some View {
         switch item {
-        case .user(_, let text, let isSynthetic):
+        case .user(_, let text, let isSynthetic, let skill):
             HStack {
                 Spacer(minLength: 60)
                 VStack(alignment: .trailing, spacing: 2) {
@@ -18,11 +18,29 @@ struct TranscriptItemView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text(text)
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .background(isSynthetic ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(0.15),
-                                    in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let skill {
+                            Text("Skill")
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                            Text(Self.skillLabel(skill))
+                                .textSelection(.enabled)
+                            DisclosureGroup("Gesendeter Text") {
+                                Text(text)
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                            .font(.caption)
+                        } else {
+                            Text(text)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(10)
+                    .background(isSynthetic ? Color.secondary.opacity(0.12) : Color.accentColor.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 10))
                 }
             }
         case .assistant(_, let markdown):
@@ -67,5 +85,10 @@ struct TranscriptItemView: View {
         case .failed: "Fehler im Zug"
         case .interrupted: "Abgebrochen"
         }
+    }
+
+    /// „/name arguments“, the label of a skill message.
+    static func skillLabel(_ skill: SkillUse) -> String {
+        "/\(skill.name) \(skill.arguments)".trimmingCharacters(in: .whitespaces)
     }
 }

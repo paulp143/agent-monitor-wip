@@ -203,9 +203,10 @@ public actor SessionStore {
 
     /// Sends a prompt. With no live process, the session is started first (`--resume` with the CLI id, or
     /// `--session-id` with the pending id if the CLI never reported one). Refused with `busy` unless `canSend`.
-    public func send(_ prompt: String, to id: SessionID) async throws(SessionStoreError) {
+    /// `skill` labels the message in the log (S8); `prompt` is sent as it is.
+    public func send(_ prompt: String, skill: SkillUse? = nil, to id: SessionID) async throws(SessionStoreError) {
         let handle = try await liveHandle(for: id)
-        try await forward { try await handle.send(prompt: prompt) }
+        try await forward { try await handle.send(prompt: prompt, skill: skill) }
     }
 
     /// Answers a pending request. A request that is no longer pending gives `agent` with a message; the state

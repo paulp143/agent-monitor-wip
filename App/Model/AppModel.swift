@@ -186,8 +186,33 @@ final class AppModel {
         }
     }
 
+    /// Sends a message. A `/name` that names an available skill is expanded here, and the expanded prompt is sent
+    /// with its label (S8). Anything else is sent unchanged.
     func send(_ prompt: String, to id: SessionID) {
-        perform { store in try await store.send(prompt, to: id) }
+        let skills = snapshots[id].map { availableSkills(for: $0.metadata.project) } ?? []
+        if let expanded = SkillExpander.expand(prompt, skills: skills) {
+            perform { store in try await store.send(expanded.prompt, skill: expanded.use, to: id) }
+        } else {
+            perform { store in try await store.send(prompt, to: id) }
+        }
+    }
+
+    /// The names of the skills of a project, for the trust preview (all passing skills, trusted or not).
+    func availableSkillNames(for project: Project) -> [String] {
+        projectConfig(for: project).skills.compactMap { status in
+            if case .ready(let skill) = status { return skill.name }
+            return nil
+        }
+    }
+
+    /// The passing skills of a project, but only while its current digest is trusted (S8, trust gate). A changed skill
+    /// is not offered until the user has approved it again.
+    func availableSkills(for project: Project) -> [Skill] {
+        guard let instructions = instructions(for: project), isTrusted(instructions, for: project) else { return [] }
+        return projectConfig(for: project).skills.compactMap { status in
+            if case .ready(let skill) = status { return skill }
+            return nil
+        }
     }
 
     func respond(_ decision: UserDecision, requestId: String, in id: SessionID) {

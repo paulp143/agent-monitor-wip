@@ -5,6 +5,8 @@ import SwiftUI
 struct TrustSheet: View {
     let project: Project
     let instructions: SessionInstructions
+    /// The names of the skills that the approval covers (S8).
+    let skillNames: [String]
     let onUse: () -> Void
     let onWithout: () -> Void
     let onCancel: () -> Void
@@ -14,6 +16,10 @@ struct TrustSheet: View {
             Text("Dieses Projekt bringt eigene Anweisungen für Claude mit (Ordner .sylvr). Sie wurden neu angelegt oder geändert.")
                 .font(.headline)
             Text(project.displayName).foregroundStyle(.secondary)
+            if !skillNames.isEmpty {
+                Text("Skills: " + skillNames.map { "/\($0)" }.joined(separator: ", "))
+                    .font(.caption)
+            }
             ScrollView {
                 Text(instructions.text)
                     .font(.system(.body, design: .monospaced))

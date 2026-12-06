@@ -91,7 +91,12 @@ enum ControlSocket {
         }
         setNonBlocking(fd)
         var info = stat()
-        guard lstat(path, &info) == 0 else { throw .systemCallFailed("lstat", errno) }
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            close(fd)
+            unlink(path)
+            throw .systemCallFailed("lstat", code)
+        }
         return (fd, info.st_dev, info.st_ino)
     }
 

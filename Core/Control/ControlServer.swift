@@ -13,9 +13,12 @@ public protocol ControlHandler: Sendable {
 public final class ControlServer: Sendable {
     public struct Limits: Sendable {
         public var maxConnections = 8
-        public var readTimeout: Duration = .seconds(5)
+        /// A request line must arrive within this time. Short, so that idle connections cannot hold the slots (L1).
+        public var readTimeout: Duration = .seconds(2)
         public var handlerTimeout: Duration = .seconds(30)
         public var writeTimeout: Duration = .seconds(10)
+        /// The uid a peer must have to be admitted. The app's own uid in every real run; tests set another one.
+        var admittedUID: uid_t = getuid()
 
         public init() {}
     }
@@ -88,7 +91,7 @@ public final class ControlServer: Sendable {
 
     private func accepted(_ client: Int32) {
         // Refused without a reply: another account must learn nothing about the channel.
-        guard let peer = ControlSocket.peer(of: client), ControlAccess.admits(peer) else {
+        guard let peer = ControlSocket.peer(of: client), ControlAccess.admits(peer, ownUID: limits.admittedUID) else {
             close(client)
             return
         }

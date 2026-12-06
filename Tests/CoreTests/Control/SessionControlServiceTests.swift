@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import AgentMonitorCore
 
@@ -48,15 +49,26 @@ struct SessionControlServiceTests {
     /// A second service on the same store, with its own home, instructions, trust and start budget.
     private func makeService(_ fixture: Fixture, home: String = "/Users/tester",
                              instructions: SessionInstructions? = nil, trusted: Bool = false,
-                             startsPerMinute: Int = 5) -> SessionControlService {
+                             startsPerMinute: Int = 5,
+                             now: @escaping @Sendable () -> Date = { Date() }) -> SessionControlService {
         SessionControlService(
             store: fixture.store, dataRoot: fixture.dataRoot,
             instructions: { _ in instructions },
             isTrusted: { _, _ in trusted },
             home: home,
+            now: now,
             ancestry: { [$0] },
             startsPerMinute: startsPerMinute
         )
+    }
+
+    /// A clock the test can move forward. A class, so the escaping `now` closure can share it.
+    private final class TestClock: Sendable {
+        let current = Mutex(Date(timeIntervalSince1970: 1_796_379_330))
+        func advance(by seconds: Double) {
+            current.withLock { $0 = $0.addingTimeInterval(seconds) }
+        }
+        var now: Date { current.withLock { $0 } }
     }
 
     /// A project folder outside the data root, under the scratch folder. Its path is canonical, as the store records it.
@@ -190,11 +202,7 @@ struct SessionControlServiceTests {
         let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
         let fake = try #require(fixture.launcher.handles.first)
         fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
-        var attempts = 0
-        while await fixture.store.snapshots().first(where: { $0.id == id })?.status != .needsYou(.turnEnded), attempts < 500 {
-            attempts += 1
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await waitForSnapshot(fixture, id) { $0.status == .needsYou(.turnEnded) }
 
         _ = await fixture.service.handle(.read(ControlRead(session: id)), from: peer())
 
@@ -390,12 +398,14 @@ struct SessionControlServiceTests {
         return nil
     }
 
-    /// Waits until the snapshot of the session satisfies `condition`, for at most about five seconds.
+    /// Waits until the snapshot of the session satisfies `condition`, for at most about five seconds. A state that is
+    /// never reached fails the test: the wait must not end silently.
     private func waitForSnapshot(_ fixture: Fixture, _ id: SessionID, _ condition: (SessionSnapshot) -> Bool) async throws {
         for _ in 0..<500 {
             if let snapshot = await fixture.store.snapshots().first(where: { $0.id == id }), condition(snapshot) { return }
             try await Task.sleep(for: .milliseconds(10))
         }
+        Issue.record("the session did not reach the expected state within five seconds")
     }
 
     @Test("send to an unknown session is unknownSession")
@@ -518,5 +528,134 @@ struct SessionControlServiceTests {
         let response = await fixture.service.handle(.send(ControlSend(session: other, text: "hi")), from: peer(pid: 4242))
 
         #expect(failureCode(response) == .crossProject)
+    }
+
+    // MARK: - Hosted callers: positive paths (R11, R16)
+
+    @Test("a hosted caller reads and lists its own session")
+    func hostedCallerReadsOwnSession() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 4242
+        let mine = try await fixture.store.create(project: try makeProject(fixture, "a"), name: nil)
+
+        let read = await fixture.service.handle(.read(ControlRead(session: mine)), from: peer(pid: 4242))
+        let list = summaries(await fixture.service.handle(.list, from: peer(pid: 4242)))
+
+        #expect(sent(read) == nil)
+        if case .ok(.records) = read {} else { Issue.record("a hosted caller could not read its own session") }
+        #expect(list.map(\.id) == [mine])
+    }
+
+    @Test("a session started by a hosted caller in its own project records the caller")
+    func hostedStartRecordsCaller() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "a")
+        fixture.launcher.processIDForNextLaunch = 4242
+        let mine = try await fixture.store.create(project: project, name: nil)
+
+        let response = await fixture.service.handle(.start(ControlStart(project: project.path)), from: peer(pid: 4242))
+
+        #expect(started(response)?.summary.control == ControlOrigin(callerSession: mine))
+    }
+
+    // MARK: - Send race and the busy rules (R14)
+
+    @Test("two sends that arrive together: one is sent, the other is busy")
+    func concurrentSendsOneBusy() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+
+        async let first = fixture.service.handle(.send(ControlSend(session: id, text: "one")), from: peer())
+        async let second = fixture.service.handle(.send(ControlSend(session: id, text: "two")), from: peer())
+        let results = await [first, second]
+
+        #expect(results.filter { sent($0) != nil }.count == 1)
+        #expect(results.filter { failureCode($0) == .sessionBusy }.count == 1)
+        #expect(fake.prompts.count == 1)
+    }
+
+    private func snapshot(status: SessionStatus, resumable: Bool) -> SessionSnapshot {
+        let metadata = SessionMetadata(
+            name: "S", project: Project(directory: URL(filePath: "/private/tmp/amw-busy", directoryHint: .isDirectory)),
+            agentKind: .claude, cliSessionId: resumable ? "cli-1" : nil, pendingCliSessionId: nil,
+            status: status, createdAt: Date(timeIntervalSince1970: 0)
+        )
+        return SessionSnapshot(metadata: metadata, status: status, pendingRequests: [],
+                               usedFallbackShell: false, hasLiveProcess: false)
+    }
+
+    @Test("states where a message is busy", arguments: [
+        SessionStatus.running, .stopping, .needsYou(.permission), .needsYou(.question),
+    ])
+    func busyStates(status: SessionStatus) throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        #expect(throws: ControlError.self) {
+            try fixture.service.checkCanTakeInput(snapshot(status: status, resumable: true))
+        }
+    }
+
+    @Test("states where a message may be sent", arguments: [
+        SessionStatus.starting, .idle, .needsYou(.turnEnded),
+    ])
+    func idleStates(status: SessionStatus) throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        try fixture.service.checkCanTakeInput(snapshot(status: status, resumable: true))
+    }
+
+    @Test("a stopped or crashed session without a CLI id is notResumable, one with an id may resume")
+    func resumableStates() throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        for status in [SessionStatus.stopped, .needsYou(.crashed), .needsYou(.error)] {
+            do {
+                try fixture.service.checkCanTakeInput(snapshot(status: status, resumable: false))
+                Issue.record("\(status) without a CLI id was accepted")
+            } catch {
+                #expect(error.code == .notResumable)
+            }
+            try fixture.service.checkCanTakeInput(snapshot(status: status, resumable: true))
+        }
+    }
+
+    // MARK: - Rate window (R10)
+
+    @Test("a start is allowed again after the minute, and a refused start does not use the budget")
+    func rateWindow() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let clock = TestClock()
+        let service = makeService(fixture, startsPerMinute: 1, now: { clock.now })
+        let project = try makeProject(fixture, "app")
+
+        let refusedFirst = await service.handle(.start(ControlStart(project: "/nonexistent/amw-p6")), from: peer())
+        let first = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+        let second = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+        clock.advance(by: 61)
+        let third = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+
+        #expect(failureCode(refusedFirst) == .invalidProject)
+        #expect(started(first) != nil)
+        #expect(failureCode(second) == .rateLimited)
+        #expect(started(third) != nil)
+    }
+
+    // MARK: - Names (L2)
+
+    @Test("a name with a bidi override or a Unicode line separator is invalidName")
+    func namesWithInvisibleSeparatorsRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+
+        for name in ["a\u{202E}b", "a\u{2028}b", "a\u{200B}b"] {
+            let response = await fixture.service.handle(.start(ControlStart(project: project.path, name: name)), from: peer())
+            #expect(failureCode(response) == .invalidName)
+        }
     }
 }

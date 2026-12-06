@@ -160,7 +160,7 @@ public final class SessionControlService: ControlHandler {
 
     /// The busy rules of `send`, checked on the snapshot. A pending request and a running turn block the message; a
     /// stopped session is resumed by the store, and only a session without any CLI id is refused.
-    private func checkCanTakeInput(_ snapshot: SessionSnapshot) throws(ControlError) {
+    func checkCanTakeInput(_ snapshot: SessionSnapshot) throws(ControlError) {
         let busy = ControlError(.sessionBusy, "The session is busy. Wait until it is idle and try again.")
         guard snapshot.pendingRequests.isEmpty else { throw busy }
         switch snapshot.status {
@@ -195,11 +195,17 @@ public final class SessionControlService: ControlHandler {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard trimmed.count <= ControlProtocol.maxNameCharacters,
-              !trimmed.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+              !trimmed.unicodeScalars.contains(where: { Self.invisibleCategories.contains($0.properties.generalCategory) }) else {
             throw ControlError(.invalidName, "The name must be at most 120 characters and must not contain line breaks.")
         }
         return trimmed
     }
+
+    /// Control characters, line and paragraph separators, and format characters such as bidi overrides and zero-width
+    /// spaces. A name with any of them could disguise a session in the sidebar (L2).
+    private static let invisibleCategories: Set<Unicode.GeneralCategory> = [
+        .control, .format, .lineSeparator, .paragraphSeparator,
+    ]
 
     /// Counts a start against the window of the last minute (R10). Refused starts do not count.
     private func acceptStart() throws(ControlError) {

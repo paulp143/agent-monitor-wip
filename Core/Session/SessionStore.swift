@@ -37,6 +37,10 @@ public actor SessionStore {
         var autoResolving: Set<String> = []
         /// The pid of the live process, nil when none runs. Used to find the session of a caller (D17).
         var processID: pid_t?
+        /// Set synchronously when a message is accepted, until the turn ends, the process exits or the launch fails.
+        /// `canSend` alone lags behind: the status changes only when the `userMessage` event is ingested, so a second
+        /// send that arrives in between would otherwise join the first turn.
+        var turnPending = false
 
         init(metadata: SessionMetadata, state: SessionState, log: SessionLogWriter?) {
             self.metadata = metadata
@@ -278,12 +282,20 @@ public actor SessionStore {
                      to id: SessionID) async throws(SessionStoreError) {
         let wasLive = entries[id]?.handle != nil
         let handle = try await liveHandle(for: id)
-        if control != nil, !wasLive, let entry = entries[id] {
+        guard let entry = entries[id] else { throw .unknownSession(id) }
+        // No suspension between the check in `liveHandle` and this mark: a concurrent send is refused from here on.
+        entry.turnPending = true
+        if control != nil, !wasLive {
             record(.hostNotice(AgentError(
                 message: "Die Session war gestoppt und wurde über die CLI fortgesetzt.",
                 code: HostNoticeCode.resumedFromControl.rawValue)), in: entry)
         }
-        try await forward { try await handle.send(prompt: prompt, skill: skill, control: control) }
+        do {
+            try await forward { try await handle.send(prompt: prompt, skill: skill, control: control) }
+        } catch {
+            entry.turnPending = false
+            throw error
+        }
     }
 
     /// The live session whose process has one of the given pids, if any (D17: who made a control call).
@@ -454,7 +466,7 @@ public actor SessionStore {
     private func liveHandle(for id: SessionID) async throws(SessionStoreError) -> any AgentSessionHandle {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         if let handle = entry.handle {
-            guard snapshot(entry).canSend else { throw .busy(id) }
+            guard snapshot(entry).canSend, !entry.turnPending else { throw .busy(id) }
             return handle
         }
         return try await startProcess(id)
@@ -657,8 +669,9 @@ public actor SessionStore {
         switch event {
         case .requestResolved(let resolution):
             entry.autoResolving.remove(resolution.requestId)
-        case .turnEnded, .processExited:
+        case .turnEnded, .processExited, .launchFailed:
             entry.autoResolving.removeAll()
+            entry.turnPending = false
         default:
             break
         }

@@ -135,3 +135,4 @@ A hosted or external agent controls Sylvr through the CLI `Sylvr ctl`, which tal
 - Skills are not expanded through the CLI; the text is sent unchanged.
 - Limits: requests at most 512 KiB, responses at most 16 MiB, texts at most 64 KiB, at most 8 concurrent connections, at most 5 starts per minute.
 Reasons: the agent gets exactly the rights of the UI, with a visible origin; no new network surface; no new entitlement (D11 unchanged).
+Accepted limits (decided by the user at launch review): the caller detection behind R16 is best effort and not a hard boundary; the blocklist behind R15 is advisory, and the approval of each call is the gate. See agent-control.md, residual risks.

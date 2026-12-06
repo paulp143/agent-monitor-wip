@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import AgentMonitorCore
 
@@ -74,26 +75,91 @@ struct ControlServerTests {
         #expect(info.st_mode & mode_t(S_IFMT) == mode_t(S_IFSOCK))
     }
 
-    @Test("a ninth connection gets serverBusy")
-    func ninthConnectionBusy() throws {
+    /// Counts the handlers that have been entered and holds them until released, so a test knows exactly how many
+    /// connections are in flight.
+    final class GateState: Sendable {
+        let entered = Mutex(0)
+        let released = Mutex(false)
+    }
+
+    struct GatedHandler: ControlHandler {
+        let gate: GateState
+        func handle(_ request: ControlRequest, from peer: ControlPeer) async -> ControlResponse {
+            gate.entered.withLock { $0 += 1 }
+            while !gate.released.withLock({ $0 }) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return .ok(.sessions([]))
+        }
+    }
+
+    @Test("a ninth connection gets serverBusy while eight are in flight")
+    func ninthConnectionBusy() async throws {
         let (root, directory) = try makeDirectory()
         defer { ControlTestSupport.remove(root) }
+        let gate = GateState()
         var limits = ControlServer.Limits()
         limits.handlerTimeout = .seconds(10)
-        let server = try ControlServer.start(directory: directory, handler: SleepingHandler(delay: .seconds(2)), limits: limits)
+        let server = try ControlServer.start(directory: directory, handler: GatedHandler(gate: gate), limits: limits)
         defer { server.stop() }
 
         var held: [Int32] = []
-        defer { held.forEach { close($0) } }
+        defer {
+            gate.released.withLock { $0 = true }
+            held.forEach { close($0) }
+        }
         for _ in 0..<8 {
             held.append(try send(listRequest, to: socketPath(root)))
         }
-        // Give the accept source time to count the eight connections before the ninth arrives.
-        Thread.sleep(forTimeInterval: 0.2)
+        var attempts = 0
+        while gate.entered.withLock({ $0 }) < 8, attempts < 500 {
+            attempts += 1
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(gate.entered.withLock { $0 } == 8)
+
         let ninth = try send(listRequest, to: socketPath(root))
         defer { close(ninth) }
         let line = try ControlSocket.readLine(ninth, limit: 1024 * 1024, deadline: deadline(in: 2000))
         #expect(try ControlCoding.errorCode(inResponse: line + Data("\n".utf8)) == .serverBusy)
+    }
+
+    @Test("finished connections give their slots back: twenty sequential requests fit into two slots")
+    func slotsAreReleased() throws {
+        let (root, directory) = try makeDirectory()
+        defer { ControlTestSupport.remove(root) }
+        var limits = ControlServer.Limits()
+        limits.maxConnections = 2
+        let server = try ControlServer.start(directory: directory, handler: StubHandler(), limits: limits)
+        defer { server.stop() }
+
+        for index in 0..<20 {
+            let fd = try send(listRequest, to: socketPath(root))
+            defer { close(fd) }
+            let line = try ControlSocket.readLine(fd, limit: 1024 * 1024, deadline: deadline(in: 2000))
+            #expect(try ControlCoding.errorCode(inResponse: line + Data("\n".utf8)) == nil, "request \(index) was not served")
+        }
+    }
+
+    @Test("a connection from another uid is closed without a reply")
+    func foreignUIDClosedWithoutReply() throws {
+        let (root, directory) = try makeDirectory()
+        defer { ControlTestSupport.remove(root) }
+        var limits = ControlServer.Limits()
+        limits.admittedUID = getuid() &+ 1
+        let server = try ControlServer.start(directory: directory, handler: StubHandler(), limits: limits)
+        defer { server.stop() }
+
+        let fd = try ControlSocket.connect(to: socketPath(root), deadline: deadline(in: 2000))
+        defer { close(fd) }
+        // The server may close before the request is written; that failure is part of the expected outcome.
+        _ = try? ControlSocket.writeAll(fd, Data((listRequest + "\n").utf8), deadline: deadline(in: 2000))
+        do {
+            let line = try ControlSocket.readLine(fd, limit: 1024 * 1024, deadline: deadline(in: 2000))
+            Issue.record("the server answered a foreign uid: \(String(decoding: line, as: UTF8.self))")
+        } catch {
+            // Closed or reset, with no reply: the expected outcome.
+        }
     }
 
     @Test("stop removes the socket")
@@ -127,12 +193,18 @@ struct ControlServerTests {
     func oversizedRequestRefused() throws {
         let (root, directory) = try makeDirectory()
         defer { ControlTestSupport.remove(root) }
-        let server = try ControlServer.start(directory: directory, handler: StubHandler())
+        // Five seconds for the large write and read: this test checks the size rule, not the speed of the machine.
+        var limits = ControlServer.Limits()
+        limits.readTimeout = .seconds(5)
+        let server = try ControlServer.start(directory: directory, handler: StubHandler(), limits: limits)
         defer { server.stop() }
 
         let padding = String(repeating: "a", count: ControlProtocol.maxRequestBytes)
-        let fd = try send("{\"v\":1,\"command\":\"send\",\"session\":\"x\",\"text\":\"\(padding)\"}", to: socketPath(root))
+        let fd = try ControlSocket.connect(to: socketPath(root), deadline: deadline(in: 5000))
         defer { close(fd) }
+        _ = try? ControlSocket.writeAll(
+            fd, Data("{\"v\":1,\"command\":\"send\",\"session\":\"x\",\"text\":\"\(padding)\"}\n".utf8),
+            deadline: deadline(in: 5000))
         let line = try ControlSocket.readLine(fd, limit: 1024 * 1024, deadline: deadline(in: 5000))
         #expect(try ControlCoding.errorCode(inResponse: line + Data("\n".utf8)) == .badRequest)
     }

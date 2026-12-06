@@ -23,10 +23,10 @@ The CLI surface is in [cli-interfaces.md](cli-interfaces.md). Source: `Core/Cont
 | Request | 512 KiB, then `badRequest` |
 | Response | 16 MiB; a `read` drops its oldest records to fit and sets `truncatedHead` |
 | Message text (`send`) | 64 KiB UTF-8, empty text refused |
-| Session name (`start`) | 120 characters, no line breaks or control characters |
+| Session name (`start`) | 120 characters; no control characters, format characters (bidi overrides, zero-width), or line and paragraph separators |
 | `read` tail | 1 to 1000 |
 | Concurrent connections | 8; the ninth gets `serverBusy` |
-| Read the request | 5 s |
+| Read the request | 2 s (short, so idle connections cannot hold the slots) |
 | Handler | 30 s; after that the reply is `timeout`, and the handler may still finish (the message may still be delivered) |
 | Write the reply | 10 s |
 | Starts | 5 per 60 s; refused starts do not count |
@@ -107,16 +107,22 @@ The socket only carries the request. Everything that decides what a request may 
 | R11 | A session cannot send to itself | the caller is the session found in the peer's process tree (best effort) | `sessionCannotSendToItself`, `sendFromSiblingCarriesCaller` |
 | R12 | No protected folders and no data root | `validatedProject` | `protectedFolderRefused`, `dataRootRefused`, `missingOrRelativeRefused` |
 | R13 | A read does not acknowledge | the service never calls `acknowledge` | `readKeepsTurnEndMarker` |
-| R14 | Text cannot bypass a pending card | `checkCanTakeInput` | `sendWhilePendingIsBusy` |
+| R14 | Text cannot bypass a pending card, and two messages arriving together do not join one turn | `checkCanTakeInput`, and the synchronous turn mark `turnPending` in the store | `sendWhilePendingIsBusy`, `concurrentSendsOneBusy`, `busyStates`, `idleStates`, `resumableStates` |
 | R15 | Every call to `Sylvr ctl` from a hosted agent asks | blocklist draft v3: `Sylvr` and `sylvr` by basename | `theSylvrExecutableIsBlocklistedByBasename`, `draftVersionIsThree` |
-| R16 | A hosted caller sees and controls only its own project | `mayAccess` on `list`, `read`, `start` and `send`; a hosted caller whose session can no longer be read reaches nothing | `hostedCallerListsOwnProject`, `hostedCallerCannotReadOtherProject`, `hostedCallerCannotStartElsewhere`, `hostedCallerCannotSendElsewhere` |
+| R16 | A hosted caller sees and controls only its own project, as far as the caller can be placed in the process tree (best effort, not a hard boundary, see residual risks) | `mayAccess` on `list`, `read`, `start` and `send`; a hosted caller whose session can no longer be read reaches nothing; every refused start path of a hosted caller reads as `crossProject` | `hostedCallerReadsOwnSession`, `hostedCallerListsOwnProject`, `hostedCallerStartRecordsCaller`, `hostedCallerCannotReadOtherProject`, `hostedCallerCannotStartElsewhere`, `hostedCallerCannotSendElsewhere`, `hostedCallerLearnsNothingAboutPaths` |
 
 ## Residual risks
 
-- **Caller detection is best effort.** A double fork or `setsid` leaves the process tree. Then the call has no caller:
-  R11 and R16 do not apply, but R15 still asks.
-- **R15 compares names.** A copy or a symlink of the binary under another name is not blocked by the blocklist. Such a
-  Bash call asks unless an auto rule matches it, and Bash rules need a pattern (D15).
+- **R16 is not a hard boundary (M1, accepted by the user).** Caller detection walks the process tree. A process that
+  leaves the tree (a double fork, `setsid`, or a reparented client) has no detectable caller. Its calls then count as
+  calls from outside Sylvr: `list` shows every project, `read` every transcript, `send` any session, and `start` any
+  folder that is not protected, within the start budget. The uid check does not help, because it is the same user. The
+  real gate is the approval of every `Sylvr ctl` call (R15). Do not rely on R16 alone.
+- **R15 compares names (M2, accepted by the user, documented as advisory).** The blocklist matches words by basename.
+  Shell escapes (`Syl\vr`, `$'…'`, variables), a copy under another name, a symlink, and a raw socket client written in
+  an interpreter (`python3 x.py`) are not matched. Such a call asks only if it is recognised by the approval text; a
+  call that is not shown as `Sylvr` can be approved without the user noticing. Bash auto rules need a pattern (D15), and
+  `--permission-mode default` keeps the other Bash calls asking. The blocklist is advisory; the approval is the gate.
 - **R5 (Q5 = B).** A rule of the target project can auto-allow a request from a CLI turn. Its reach is that project only
   (R16), and the blocklist still applies.
 - **A late delivery.** A `send` that passed the 30 s handler timeout may still be delivered; the reply then says

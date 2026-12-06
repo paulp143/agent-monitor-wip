@@ -3,7 +3,7 @@
 # Reads --session-id <id> or --resume <id> from argv (else a fixed UUID). Per stdin line it emits system/init,
 # one assistant text and a result. A prompt containing "erlaubnis" first asks for permission (can_use_tool) and
 # waits for the control_response line. The command is the text after "erlaubnis: " up to the next double quote
-# (default "echo fake"). Exits 0 on stdin EOF.
+# (default "echo fake"). Waits 8 s before the answer, so a manual run check can switch windows. Exits 0 on stdin EOF.
 id="11111111-1111-4111-8111-111111111111"
 model="default"
 prev=""
@@ -28,6 +28,8 @@ while IFS= read -r line; do
             IFS= read -r answer
             ;;
     esac
+    # Pause so that a manual run check can switch windows before the turn ends.
+    sleep 8
     printf '%s\n' "{\"type\":\"assistant\",\"session_id\":\"$id\",\"message\":{\"id\":\"fake-msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Fake answer.\"}]}}"
     printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"$id\",\"result\":\"Fake answer.\"}"
 done

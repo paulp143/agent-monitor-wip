@@ -209,13 +209,13 @@ enum ControlSocket {
     }
 
     /// Close-on-exec and no SIGPIPE: a closed peer must not signal the app.
-    private static func configure(_ fd: Int32) {
+    static func configure(_ fd: Int32) {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         var yes: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
     }
 
-    private static func setNonBlocking(_ fd: Int32) {
+    static func setNonBlocking(_ fd: Int32) {
         let flags = fcntl(fd, F_GETFL)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
     }

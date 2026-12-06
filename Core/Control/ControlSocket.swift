@@ -165,11 +165,14 @@ enum ControlSocket {
     static func readLine(_ fd: Int32, limit: Int, deadline: ContinuousClock.Instant) throws(ControlSocketError) -> Data {
         var data = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
+        // Only the bytes that arrived since the last look are searched, so a long line costs linear time.
+        var searched = 0
         while true {
-            if let newline = data.firstIndex(of: 0x0A) {
+            if let newline = data[searched...].firstIndex(of: 0x0A) {
                 guard newline <= limit else { throw .tooLarge }
                 return Data(data[data.startIndex..<newline])
             }
+            searched = data.count
             guard data.count <= limit else { throw .tooLarge }
             try wait(fd, events: Int16(POLLIN), until: deadline)
             let count = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }

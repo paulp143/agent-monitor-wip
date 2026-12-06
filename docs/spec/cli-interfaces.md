@@ -24,6 +24,7 @@ Sylvr ctl [--data-root <path>]   (Debug builds only)
 - stdout holds exactly one JSON envelope line, except `help`, which prints the usage text.
 - `read` returns the conversation by default, assistant text included; `--all` adds thinking and stderr.
 - A usage error prints the usage to stderr and a `badRequest` envelope to stdout, with exit 2.
+- Exit 1 with `timeout` on `start` does not mean the session was not created. Run `list` before you start again.
 - Exit codes: 0 ok, 1 internal or timeout, 2 invalid request, 3 app not running, 4 unknown session, 5 busy or not
   resumable, 6 refused by policy.
 

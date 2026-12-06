@@ -25,9 +25,9 @@ The CLI surface is in [cli-interfaces.md](cli-interfaces.md). Source: `Core/Cont
 | Message text (`send`) | 64 KiB UTF-8, empty text refused |
 | Session name (`start`) | 120 characters; no control characters, format characters (bidi overrides, zero-width), or line and paragraph separators |
 | `read` tail | 1 to 1000 |
-| Concurrent connections | 8; the ninth gets `serverBusy` |
+| Concurrent connections | 8; the ninth gets `serverBusy`. Refusal replies are at most 8 at a time, each with a 1 s write window; further refused connections are closed without a reply |
 | Read the request | 2 s (short, so idle connections cannot hold the slots) |
-| Handler | 30 s; after that the reply is `timeout`, and the handler may still finish (the message may still be delivered) |
+| Handler | 30 s; after that the reply is `timeout`, and the handler may still finish. **After a `timeout` on `start`, call `list` before you retry: the session may already exist** |
 | Write the reply | 10 s |
 | Starts | 5 per 60 s; refused starts do not count |
 

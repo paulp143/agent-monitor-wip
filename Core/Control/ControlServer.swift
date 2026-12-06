@@ -31,6 +31,8 @@ public final class ControlServer: Sendable {
     private let handler: any ControlHandler
     private let limits: Limits
     private let connections = Mutex(0)
+    /// Refusal replies that are still being written. Bounded, so a flood of refused connections cannot pile up threads.
+    private let refusalReplies = Mutex(0)
     private let acceptQueue = DispatchQueue(label: "agent-control.accept")
     private let workQueue = DispatchQueue(label: "agent-control.connections", attributes: .concurrent)
 
@@ -101,8 +103,20 @@ public final class ControlServer: Sendable {
             return true
         }
         guard admitted else {
+            let replying = refusalReplies.withLock { count -> Bool in
+                guard count < limits.maxConnections else { return false }
+                count += 1
+                return true
+            }
+            guard replying else {
+                close(client)
+                return
+            }
             workQueue.async { [self] in
-                reply(.failure(ControlError(.serverBusy, "Too many connections.")), to: client)
+                defer { refusalReplies.withLock { $0 -= 1 } }
+                // Drained like an oversized request: closing with unread input would reset the connection and lose the reply.
+                reply(.failure(ControlError(.serverBusy, "Too many connections.")), to: client, timeout: .seconds(1), keepOpen: true)
+                drain(client)
             }
             return
         }
@@ -157,10 +171,10 @@ public final class ControlServer: Sendable {
     }
 
     /// Writes one reply line and closes. A write that does not finish in time just closes.
-    private func reply(_ response: ControlResponse, to client: Int32) {
-        defer { close(client) }
+    private func reply(_ response: ControlResponse, to client: Int32, timeout: Duration? = nil, keepOpen: Bool = false) {
+        defer { if !keepOpen { close(client) } }
         let data = ControlCoding.encodeResponse(response)
-        try? ControlSocket.writeAll(client, data, deadline: Self.deadline(limits.writeTimeout))
+        try? ControlSocket.writeAll(client, data, deadline: Self.deadline(timeout ?? limits.writeTimeout))
     }
 
     /// Reads and discards what the client still sends, so the reply is not lost to a reset. Bounded in time and bytes.

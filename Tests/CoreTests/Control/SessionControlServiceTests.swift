@@ -658,4 +658,74 @@ struct SessionControlServiceTests {
             #expect(failureCode(response) == .invalidName)
         }
     }
+
+    // MARK: - Protected folders and the data root, variants (R12, gap 9)
+
+    @Test("the data root itself is refused")
+    func dataRootItselfRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+
+        let response = await fixture.service.handle(
+            .start(ControlStart(project: fixture.dataRoot.path(percentEncoded: false))), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
+    }
+
+    @Test("a sibling of the data root is not refused")
+    func siblingOfDataRootAllowed() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let sibling = fixture.root.appending(path: "data-other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+
+        let response = await fixture.service.handle(
+            .start(ControlStart(project: sibling.path(percentEncoded: false))), from: peer())
+
+        #expect(started(response) != nil)
+    }
+
+    @Test("a regular file is not a project")
+    func regularFileIsNotProject() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let file = fixture.root.appending(path: "notes.txt")
+        try Data("x".utf8).write(to: file)
+
+        let response = await fixture.service.handle(
+            .start(ControlStart(project: file.path(percentEncoded: false))), from: peer())
+
+        #expect(failureCode(response) == .invalidProject)
+    }
+
+    @Test("a symlink into a protected folder is refused")
+    func symlinkIntoProtectedRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let downloads = fixture.root.appending(path: "Downloads/work", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let link = fixture.root.appending(path: "projects/link").path(percentEncoded: false)
+        try FileManager.default.createDirectory(
+            at: fixture.root.appending(path: "projects", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: downloads.path(percentEncoded: false))
+        let service = makeService(fixture, home: fixture.root.path(percentEncoded: false))
+
+        let response = await service.handle(.start(ControlStart(project: link)), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
+    }
+
+    @Test("a case variant of a protected folder is refused (case-insensitive volume)")
+    func caseVariantOfProtectedRefused() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let downloads = fixture.root.appending(path: "Downloads/work", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let variant = fixture.root.appending(path: "downloads/work", directoryHint: .isDirectory).path(percentEncoded: false)
+        let service = makeService(fixture, home: fixture.root.path(percentEncoded: false))
+
+        let response = await service.handle(.start(ControlStart(project: variant)), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
+    }
 }

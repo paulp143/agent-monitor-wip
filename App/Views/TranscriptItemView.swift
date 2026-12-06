@@ -9,7 +9,7 @@ struct TranscriptItemView: View {
 
     var body: some View {
         switch item {
-        case .user(_, let text, let isSynthetic, let skill):
+        case .user(_, let text, let isSynthetic, let skill, _):
             HStack {
                 Spacer(minLength: 60)
                 VStack(alignment: .trailing, spacing: 2) {

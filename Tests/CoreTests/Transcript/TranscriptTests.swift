@@ -150,4 +150,15 @@ struct TranscriptTests {
 
         #expect(transcript.items.isEmpty)
     }
+
+    @Test("a control message keeps its origin")
+    func controlMessageKeepsOrigin() {
+        let transcript = fold([.userMessage(UserMessage(text: "run", control: ControlOrigin()))])
+
+        guard case .user(_, _, _, _, let control) = transcript.items.first else {
+            Issue.record("expected one user item")
+            return
+        }
+        #expect(control == ControlOrigin())
+    }
 }

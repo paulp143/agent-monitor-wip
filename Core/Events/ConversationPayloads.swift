@@ -22,6 +22,16 @@ public struct SessionInfo: Sendable, Hashable, Codable {
     }
 }
 
+/// Present when a message came through the control channel (D17). `callerSession`: the Sylvr session whose process tree
+/// made the call, if it could be detected (best effort).
+public struct ControlOrigin: Sendable, Hashable, Codable {
+    public var callerSession: SessionID?
+
+    public init(callerSession: SessionID? = nil) {
+        self.callerSession = callerSession
+    }
+}
+
 public struct UserMessage: Sendable, Hashable, Codable {
     /// The exact text that was sent to Claude. For a skill it is the expanded prompt (S8).
     public var text: String
@@ -29,11 +39,14 @@ public struct UserMessage: Sendable, Hashable, Codable {
     public var isSynthetic: Bool
     /// The skill this message ran, as a label for the transcript (S8). `text` is what was sent.
     public var skill: SkillUse?
+    /// Set when the message came through the control channel (D17). Absent in older log lines.
+    public var control: ControlOrigin?
 
-    public init(text: String, isSynthetic: Bool = false, skill: SkillUse? = nil) {
+    public init(text: String, isSynthetic: Bool = false, skill: SkillUse? = nil, control: ControlOrigin? = nil) {
         self.text = text
         self.isSynthetic = isSynthetic
         self.skill = skill
+        self.control = control
     }
 }
 

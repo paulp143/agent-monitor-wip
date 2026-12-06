@@ -1289,6 +1289,39 @@ struct SessionStoreTests {
         #expect(!FileManager.default.fileExists(atPath: path))
     }
 
+    @Test("resume with another digest publishes instructionsNotApplied and launches without the file")
+    func resumeWithOtherDigestPublishesNotice() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-b")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        try FileManager.default.removeItem(atPath: promptPath(fixture, id))
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == nil)
+        try await fixture.updates.waitUntil { updates in
+            self.records(updates, of: id).contains { record in
+                if case .hostNotice(let notice) = record.record.event { return notice.code == HostNoticeCode.instructionsNotApplied.rawValue }
+                return false
+            }
+        }
+    }
+
+    @Test("resume with the same digest writes the recomposed file again and passes it")
+    func resumeWithSameDigestRewritesFile() async throws {
+        let fixture = try makeInstructionsFixture(recomposedDigest: "digest-a")
+        defer { StorageTestSupport.remove(fixture.root) }
+        let instructions = SessionInstructions(text: "Antworte knapp.", digest: "digest-a")
+        let id = try await fixture.store.create(project: fixture.project, name: nil, instructions: instructions)
+        let path = promptPath(fixture, id)
+        try FileManager.default.removeItem(atPath: path)
+        try await stopSession(fixture, id)
+        try await fixture.store.resume(id)
+        #expect(fixture.launcher.requests.last?.appendSystemPromptFile == path)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "Neu.")
+        #expect(try StorageTestSupport.permissions(of: path) == 0o600)
+    }
+
     @Test("send with a skill logs the skill use")
     func sendWithSkillLogsSkillUse() async throws {
         let fixture = try makeFixture()

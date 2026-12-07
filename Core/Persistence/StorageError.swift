@@ -12,4 +12,6 @@ public enum StorageError: Error, Sendable, Hashable {
     case logLimitReached(limit: Int)
     /// A rule or blocklist file in the storage root cannot be read or decoded, so it is not replaced (S7).
     case unreadableFile(path: String)
+    /// An older log window was asked for at an offset that is not a line start inside the log (#8).
+    case invalidLogOffset(Int)
 }

@@ -203,4 +203,34 @@ extension ExecutableLocatorTests {
             allowedShellsFile: shells)
         #expect(listedLookup.effectiveShell == ResolvedShell(path: listed, isFallback: false))
     }
+
+    @Test("A configured path typed with surrounding whitespace is trimmed")
+    func validateTrims() throws {
+        let directory = try Support.makeTemporaryDirectory()
+        defer { Support.removeDirectory(directory) }
+        let path = try makeExecutable(directory, "claude")
+        #expect(ExecutableLocator.validateConfiguredPath("  " + path + "\n") == .success(path))
+    }
+
+    @Test("A relative configured path is not absolute")
+    func validateRejectsRelative() {
+        #expect(ExecutableLocator.validateConfiguredPath("bin/sh") == .failure(.notAbsolute))
+    }
+
+    @Test("A directory or a non-executable file is not executable")
+    func validateRejectsDirectoryAndNonExecutable() {
+        #expect(ExecutableLocator.validateConfiguredPath("/bin") == .failure(.notExecutable))
+        #expect(ExecutableLocator.validateConfiguredPath("/etc/hosts") == .failure(.notExecutable))
+    }
+
+    @Test("A path with a NUL byte is not executable")
+    func validateRejectsNUL() {
+        #expect(ExecutableLocator.validateConfiguredPath("/bin/sh\0x") == .failure(.notExecutable))
+    }
+
+    @Test("An empty or blank configured path is empty")
+    func validateEmptyIsEmpty() {
+        #expect(ExecutableLocator.validateConfiguredPath("") == .failure(.empty))
+        #expect(ExecutableLocator.validateConfiguredPath("  \n") == .failure(.empty))
+    }
 }

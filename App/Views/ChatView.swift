@@ -98,10 +98,16 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if model.olderEntriesNotLoaded.contains(snapshot.id) {
-                            Text("Ältere Einträge wurden nicht geladen.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        if let cursor = model.olderCursors[snapshot.id] {
+                            if cursor.canLoadMore {
+                                let loading = model.loadingOlder.contains(snapshot.id)
+                                Button(loading ? "Lädt…" : "Ältere laden") { model.loadOlder(snapshot.id) }
+                                    .disabled(loading)
+                            } else {
+                                Text("Ältere Einträge nicht geladen (Grenze 64 MB erreicht).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         if let plan = transcript.latestPlan {
                             PlanView(plan: plan)
@@ -115,7 +121,11 @@ struct ChatView: View {
                 }
                 .onAppear { scrollToLatest(transcript, proxy: proxy) }
                 .onChange(of: transcript.items.count) { _, _ in
-                    scrollToLatest(transcript, proxy: proxy)
+                    if let anchor = model.takeOlderAnchor(snapshot.id) {
+                        proxy.scrollTo(anchor, anchor: .top)
+                    } else {
+                        scrollToLatest(transcript, proxy: proxy)
+                    }
                 }
                 // A notification click for the session already selected changes only the request, not the items.
                 .onChange(of: model.revealRequest) { _, request in

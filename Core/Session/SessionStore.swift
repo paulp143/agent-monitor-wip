@@ -465,11 +465,25 @@ public actor SessionStore {
     }
 
     /// The log of a session, read from disk, with the store's current sequence for it.
-    public func transcript(_ id: SessionID) throws(SessionStoreError) -> LoadedTranscript {
+    public func transcript(
+        _ id: SessionID, tailBytes: Int = SessionLogReader.tailBytes
+    ) throws(SessionStoreError) -> LoadedTranscript {
         guard let entry = entries[id] else { throw .unknownSession(id) }
         do {
-            let contents = try SessionLogReader.read(url: directory.logURL(for: id), maxBytes: SessionLogReader.tailBytes)
+            let contents = try SessionLogReader.read(url: directory.logURL(for: id), maxBytes: tailBytes)
             return LoadedTranscript(contents: contents, sequence: entry.sequence)
+        } catch {
+            throw .storage(error)
+        }
+    }
+
+    /// The window of the log that ends at `offset` (#8). The log is append-only, so the window never changes.
+    public func olderTranscript(
+        _ id: SessionID, before offset: Int, maxBytes: Int = SessionLogReader.tailBytes
+    ) throws(SessionStoreError) -> SessionLogWindow {
+        guard entries[id] != nil else { throw .unknownSession(id) }
+        do {
+            return try SessionLogReader.readWindow(url: directory.logURL(for: id), end: offset, maxBytes: maxBytes)
         } catch {
             throw .storage(error)
         }

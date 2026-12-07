@@ -12,6 +12,9 @@ public struct TranscriptFeed: Sendable {
     public private(set) var loadedSequence = 0
     private var isLoading = false
     private var buffered: [(sequence: Int, record: AgentEventRecord)] = []
+    /// Every record folded into `transcript`, oldest first, so an older window can be put in front (#8). nil unless
+    /// the load asked to keep them: a chat whose whole log is loaded does not hold its records twice.
+    private var records: [AgentEventRecord]?
 
     public init() {}
 
@@ -26,7 +29,8 @@ public struct TranscriptFeed: Sendable {
 
     /// Ends a load with the records of the log, which hold every record up to `sequence`. The buffered records newer
     /// than `sequence` are applied after them.
-    public mutating func finishLoad(_ records: [AgentEventRecord], sequence: Int) {
+    public mutating func finishLoad(_ records: [AgentEventRecord], sequence: Int, keepRecords: Bool = false) {
+        self.records = keepRecords ? records : nil
         var folded = Transcript()
         for record in records {
             folded.append(record)
@@ -45,6 +49,7 @@ public struct TranscriptFeed: Sendable {
     public mutating func failLoad() {
         isLoading = false
         buffered = []
+        records = nil
     }
 
     /// Folds one live record. Ignored if it is not newer than the loaded log. Dropped if no load has been requested.
@@ -54,7 +59,25 @@ public struct TranscriptFeed: Sendable {
             return
         }
         guard transcript != nil, sequence > loadedSequence else { return }
+        records?.append(record)
         transcript?.append(record)
         loadedSequence = sequence
+    }
+
+    /// Puts older records in front and folds again (#8). Returns the id of the first item that came from the records
+    /// loaded before, for the scroll position; nil if there is none. Does nothing before a load, during one, or when
+    /// the load did not keep its records.
+    @discardableResult
+    public mutating func prependOlder(_ older: [AgentEventRecord]) -> Int? {
+        guard transcript != nil, !isLoading, !older.isEmpty, let records else { return nil }
+        var olderOnly = Transcript()
+        for record in older { olderOnly.append(record) }
+        let olderCount = olderOnly.items.count
+        let all = older + records
+        self.records = all
+        var folded = Transcript()
+        for record in all { folded.append(record) }
+        transcript = folded
+        return folded.items.indices.contains(olderCount) ? folded.items[olderCount].id : nil
     }
 }

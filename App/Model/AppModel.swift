@@ -34,8 +34,12 @@ final class AppModel {
             }
         }
     }
-    /// Sessions whose chat shows only the end of the log: older entries were not loaded (Q3, S6).
-    private(set) var olderEntriesNotLoaded: Set<SessionID> = []
+    /// Sessions whose chat starts after the start of the log: where the next older window ends (#8).
+    private(set) var olderCursors: [SessionID: OlderLogCursor] = [:]
+    /// Sessions with an older window being read.
+    private(set) var loadingOlder: Set<SessionID> = []
+    /// The item the chat scrolls to after an older window was put in front.
+    @ObservationIgnored private var olderAnchors: [SessionID: Int] = [:]
     /// Set by a notification click: the chat that should scroll to its first pending card (S6 item 4).
     private(set) var revealRequest: SessionID?
     /// Set when the data folder cannot be used (for example a second app instance, Q9).
@@ -46,6 +50,12 @@ final class AppModel {
     private(set) var skippedOnRestore = 0
     /// The newest rate limit of any session, memory only (S8). nil until the first event of this run.
     private(set) var usage: UsageState?
+    /// The settings file as last read (S1).
+    private(set) var claudeSetting: AppSettingsFile.LoadResult = .missing
+    /// The result of the last search for claude, shown in the settings (S1).
+    private(set) var claudeLocation: ClaudeLocationState = .unknown
+    /// The Debug launch argument --claude-path; it wins over the setting.
+    let claudePathArgument: String?
 
     /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
     private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
@@ -58,6 +68,8 @@ final class AppModel {
     @ObservationIgnored private var controlServer: ControlServer?
     @ObservationIgnored private let rules: RuleBook?
     @ObservationIgnored private let dataRoot: URL
+    @ObservationIgnored private let chatTailBytes: Int
+    @ObservationIgnored private let locator: ExecutableLocator
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var trigger = NotificationTrigger()
@@ -65,16 +77,23 @@ final class AppModel {
     init(environment: AppEnvironment) {
         let base = ProcessInfo.processInfo.environment
         let ruleBook = RuleBook(root: environment.dataRoot)
+        let locator = ExecutableLocator.standard()
+        let dataRoot = environment.dataRoot
+        let argument = environment.claudePath
         self.rules = ruleBook
-        self.dataRoot = environment.dataRoot
+        self.dataRoot = dataRoot
+        self.chatTailBytes = environment.chatTailBytes
+        self.locator = locator
+        self.claudePathArgument = argument
         do {
-            let directory = try SessionDirectory.open(root: environment.dataRoot)
+            let directory = try SessionDirectory.open(root: dataRoot)
             self.directory = directory
+            // The path is read at every launch, so a change in the settings applies to the next session (S1).
             let launcher = ClaudeLauncher(
-                locator: .standard(),
+                locator: locator,
                 baseEnvironment: base,
                 account: UserAccount.current(),
-                configuredPath: environment.claudePath
+                configuredPathProvider: { AppSettingsFile.claudePath(root: dataRoot, launchArgument: argument) }
             )
             self.store = SessionStore(
                 directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base),
@@ -88,6 +107,52 @@ final class AppModel {
             self.store = nil
             self.storageError = Self.storageMessage(for: error)
         }
+    }
+
+    /// Reads the setting and searches claude again, for the settings tab.
+    func refreshClaudeLocation() {
+        claudeSetting = AppSettingsFile.load(root: dataRoot)
+        claudeLocation = .searching
+        let path = AppSettingsFile.claudePath(root: dataRoot, launchArgument: claudePathArgument)
+        let locator = self.locator
+        Task {
+            do throws(ExecutableLocatorError) {
+                claudeLocation = .found(try await locator.locate("claude", configuredPath: path))
+            } catch {
+                claudeLocation = .failed(error)
+            }
+        }
+    }
+
+    /// Saves a path typed in the settings. Returns the German error text, or nil when it was saved.
+    func setClaudePath(_ raw: String) -> String? {
+        switch ExecutableLocator.validateConfiguredPath(raw) {
+        case .failure(.empty):
+            return resetClaudePath()
+        case .failure(.notAbsolute):
+            return "Der Pfad muss mit / beginnen."
+        case .failure(.notExecutable):
+            return "Unter diesem Pfad liegt keine ausführbare Datei."
+        case .success(let path):
+            do {
+                try AppSettingsFile.save(AppSettings(claudePath: path), root: dataRoot)
+            } catch {
+                return "Die Einstellung konnte nicht gespeichert werden."
+            }
+            refreshClaudeLocation()
+            return nil
+        }
+    }
+
+    /// Back to the automatic search. Returns the German error text, or nil.
+    func resetClaudePath() -> String? {
+        do {
+            try AppSettingsFile.save(AppSettings(), root: dataRoot)
+        } catch {
+            return "Die Einstellung konnte nicht gespeichert werden."
+        }
+        refreshClaudeLocation()
+        return nil
     }
 
     /// Subscribes to the updates, then restores the sessions of earlier runs. No process starts.
@@ -391,7 +456,9 @@ final class AppModel {
         case .removed(let id):
             snapshots[id] = nil
             feeds[id] = nil
-            olderEntriesNotLoaded.remove(id)
+            olderCursors[id] = nil
+            loadingOlder.remove(id)
+            olderAnchors[id] = nil
             if revealRequest == id {
                 revealRequest = nil
             }
@@ -411,16 +478,42 @@ final class AppModel {
         guard feeds[id, default: TranscriptFeed()].beginLoad() else { return }
         Task {
             do {
-                let loaded = try await store.transcript(id)
-                if loaded.contents.truncatedHead {
-                    olderEntriesNotLoaded.insert(id)
-                }
-                feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence)
+                let loaded = try await store.transcript(id, tailBytes: chatTailBytes)
+                let cursor = OlderLogCursor(tail: loaded.contents)
+                olderCursors[id] = cursor
+                feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence, keepRecords: cursor != nil)
             } catch {
                 feeds[id]?.failLoad()
                 transientMessage = Self.message(for: error)
             }
         }
+    }
+
+    /// Reads the next older window of the log and puts it in front of the chat (#8).
+    func loadOlder(_ id: SessionID) {
+        guard let store, let cursor = olderCursors[id], cursor.canLoadMore, !loadingOlder.contains(id) else { return }
+        loadingOlder.insert(id)
+        Task {
+            defer { loadingOlder.remove(id) }
+            do {
+                let window = try await store.olderTranscript(id, before: cursor.offset, maxBytes: chatTailBytes)
+                guard let before = feeds[id]?.transcript?.items.count else { return }
+                let anchor = feeds[id]?.prependOlder(window.records)
+                // The anchor is stored only if this load changes the item count, so the next live message does not
+                // scroll to a stale anchor.
+                if let anchor, let after = feeds[id]?.transcript?.items.count, after > before {
+                    olderAnchors[id] = anchor
+                }
+                olderCursors[id] = cursor.advanced(by: window)
+            } catch {
+                transientMessage = Self.message(for: error)
+            }
+        }
+    }
+
+    /// The item to scroll to after `loadOlder`, once.
+    func takeOlderAnchor(_ id: SessionID) -> Int? {
+        olderAnchors.removeValue(forKey: id)
     }
 
     /// Clears turn end, error and crash for a chat the user is looking at. Never answers a request (D12).

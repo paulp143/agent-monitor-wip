@@ -209,3 +209,20 @@ public struct LoginShellLookup: Sendable {
         return path
     }
 }
+
+/// Why a path typed in the settings cannot be used (S1).
+public enum ConfiguredPathProblem: Error, Sendable, Hashable {
+    case empty, notAbsolute, notExecutable
+}
+
+extension ExecutableLocator {
+    /// Trims whitespace and newlines, then checks the path: absolute, an executable regular file. Returns the
+    /// trimmed path. Symlinks are not resolved and the path is not standardized, as in `locate`.
+    public static func validateConfiguredPath(_ raw: String) -> Result<String, ConfiguredPathProblem> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure(.empty) }
+        guard trimmed.hasPrefix("/") else { return .failure(.notAbsolute) }
+        guard PosixSpawn.isExecutableFile(trimmed) else { return .failure(.notExecutable) }
+        return .success(trimmed)
+    }
+}

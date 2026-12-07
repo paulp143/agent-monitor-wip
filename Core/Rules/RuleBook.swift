@@ -20,11 +20,14 @@ public final class RuleBook: Sendable {
 
     private let root: URL
     private let snapshot: Mutex<Snapshot>
+    /// Requests that name the storage root or a rule file always ask (B2).
+    private let storageGuard: RuleStorageGuard
 
     /// Loads both files. A missing or unreadable file gives no rules, or an unconfirmed blocklist (fail closed).
-    public init(root: URL) {
+    public init(root: URL, home: String = NSHomeDirectory()) {
         self.root = root
         self.snapshot = Mutex(Self.load(root))
+        self.storageGuard = RuleStorageGuard(storageRoot: root, home: home)
     }
 
     /// Invalid rules are dropped on load, so they never match (S7 F6). Errors carry file names only.
@@ -62,7 +65,8 @@ public final class RuleBook: Sendable {
         if case .confirmed(let confirmed) = state.blocklist {
             blocklist = confirmed
         }
-        return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist)
+        return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist,
+                                   storageGuard: storageGuard)
     }
 
     /// Saves a rule and makes it active. Refused if the rule is invalid, or if the rules file exists but cannot be read.

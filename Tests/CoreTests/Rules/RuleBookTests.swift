@@ -114,4 +114,18 @@ import Testing
             #expect(RuleBook(root: root).rulesState == .loaded([]))
         }
     }
+
+    @Test func theRuleBookGuardsItsOwnStorageRoot() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let book = RuleBook(root: root)
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_000))
+        try book.add(rule("Bash", "cp x rules.json", in: project))
+        let context = RuleContext(project: project, agentKind: .claude, resolver: RealpathResolver())
+
+        #expect(book.evaluate(bash("cp x rules.json"), context: context) == .ask(.ruleStorage))
+        #expect(book.evaluate(bash("cp x \(root.path(percentEncoded: false))/blocklist.json"), context: context)
+            == .ask(.ruleStorage))
+    }
 }

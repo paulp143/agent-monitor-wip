@@ -4,6 +4,7 @@ import Foundation
 /// - Bash (`toolName` `Bash`): `pattern` is a word pattern. Words are compared with their basename; `*` alone matches
 ///   any number of words, a trailing `*` in a word is a prefix. An entry matches at any word start.
 /// - Other tools with a pattern (Read, Edit): `pattern` is a path glob (`RuleGlob`, path mode) matched at any depth.
+///   A Read entry `**/<name>` also matches a Bash command with a word whose basename matches `<name>` (B1b).
 /// - No pattern: every request of that tool.
 /// `toolName` is an exact name, or a glob with `*` (`mcp__*`).
 public struct BlocklistEntry: Sendable, Hashable, Codable {
@@ -43,6 +44,12 @@ public struct Blocklist: Sendable, Hashable {
     public func match(_ request: PermissionRequest, relativePath: String?) -> BlocklistEntry? {
         let command = request.input["command"]?.stringValue
         return entries.first { entry in
+            // B1b: a Read name entry (`**/.env*`, …) also applies to the words of a Bash command, inside the project too.
+            if request.toolName == "Bash", entry.toolName == "Read", let pattern = entry.pattern,
+               let name = Self.sensitiveName(pattern) {
+                guard let command else { return false }
+                return Self.commandNamesFile(name, command: command)
+            }
             guard Self.toolNameMatches(entry.toolName, request.toolName) else { return false }
             guard let pattern = entry.pattern else { return true }
             if entry.toolName == "Bash" {
@@ -70,6 +77,25 @@ public struct Blocklist: Sendable, Hashable {
             rest = rest[range.upperBound...]
         }
         return true
+    }
+
+    /// `<name>` for a Read pattern `**/<name>` whose name has no `/` and is not only `*`; nil otherwise (B1b).
+    static func sensitiveName(_ pattern: String) -> String? {
+        guard pattern.hasPrefix("**/") else { return nil }
+        let name = String(pattern.dropFirst(3))
+        guard !name.isEmpty, !name.contains("/"), name.contains(where: { $0 != "*" }) else { return nil }
+        return name
+    }
+
+    /// True if a path part of a word of `command` has a basename that matches `name` (path glob, case-insensitive).
+    static func commandNamesFile(_ name: String, command: String) -> Bool {
+        guard let glob = RuleGlob(pattern: name, mode: .path) else { return false }
+        return CommandWords.split(command).contains { word in
+            CommandWords.pathParts(word).contains { part in
+                guard let base = part.split(separator: "/").last else { return false }
+                return glob.matches(String(base))
+            }
+        }
     }
 
     /// Word matching for Bash. The command is split on spaces and tabs, quotes are removed, a leading `=` is removed,

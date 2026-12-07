@@ -752,6 +752,32 @@ struct ClaudeSessionTests {
         }
         #expect(notices.isEmpty)
     }
+
+    // MARK: - Repeated request id (B5)
+
+    @Test("a repeated request id is reported and the first request can still be answered")
+    func aRepeatedRequestIdIsReportedAndTheFirstRequestCanStillBeAnswered() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        var lines = try Fake.outTexts(records[...end])
+        if let request = lines.last { lines.append(request) }
+        let out = try Fake.writeLines(lines, named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+
+        try await events.waitUntil { $0.contains { $0.kind == "hostNotice" } }
+        #expect(events.snapshot.filter { $0.kind == "permissionRequest" }.count == 1)
+        #expect(await attemptRespond(session, requestId) == nil)
+
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+    }
+
 }
 
 /// Pauses the sender after each stdin write, until `release()`. Lets a test cancel an auto-allow while its write is

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import AgentMonitorCore
 
@@ -135,5 +136,44 @@ extension ClaudeLauncherTests {
         #expect(pid > 0)
         #expect(ProcessAncestry.chain(from: pid).contains(getpid()))
         await launched.handle.stopSession()
+    }
+
+    @Test("the configured path is read on every launch", .reapsChildProcesses)
+    func providerIsReadOnEveryLaunch() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        for name in ["fake-a", "fake-b"] {
+            let script = directory + "/" + name
+            try "#!/bin/sh\nexec /bin/sleep 5\n".write(toFile: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        }
+        let current = Mutex(directory + "/fake-a")
+        let calls = Mutex(0)
+        let launcher = ClaudeLauncher(
+            locator: ExecutableLocator(searchDirectories: [], loginShell: nil),
+            baseEnvironment: ProcessTestSupport.environment,
+            account: nil,
+            configuredPathProvider: {
+                calls.withLock { $0 += 1 }
+                return current.withLock { $0 }
+            }
+        )
+        let request = LaunchRequest(
+            project: Project(directory: URL(filePath: directory, directoryHint: .isDirectory)),
+            newCliSessionId: "11111111-1111-4111-8111-111111111111"
+        )
+
+        let first = try await launcher.launch(request)
+        current.withLock { $0 = directory + "/fake-b" }
+        let second = try await launcher.launch(request)
+        #expect(calls.withLock { $0 } == 2)
+        await first.handle.stopSession()
+        await second.handle.stopSession()
+
+        let missing = directory + "/missing"
+        current.withLock { $0 = missing }
+        await #expect(throws: ExecutableLocatorError.configuredPathNotExecutable(missing)) {
+            _ = try await launcher.launch(request)
+        }
     }
 }

@@ -5,14 +5,24 @@ public struct ClaudeLauncher: AgentLauncher {
     private let locator: ExecutableLocator
     private let baseEnvironment: [String: String]
     private let account: UserAccount?
-    private let configuredPath: String?
+    /// Read on every launch, so a change in the settings takes effect at the next start (S1).
+    private let configuredPath: @Sendable () -> String?
 
     public init(locator: ExecutableLocator, baseEnvironment: [String: String], account: UserAccount?,
                 configuredPath: String? = nil) {
         self.locator = locator
         self.baseEnvironment = baseEnvironment
         self.account = account
-        self.configuredPath = configuredPath
+        self.configuredPath = { configuredPath }
+    }
+
+    /// Like `init(locator:baseEnvironment:account:configuredPath:)`, but the path is read on every launch (S1).
+    public init(locator: ExecutableLocator, baseEnvironment: [String: String], account: UserAccount?,
+                configuredPathProvider: @escaping @Sendable () -> String?) {
+        self.locator = locator
+        self.baseEnvironment = baseEnvironment
+        self.account = account
+        self.configuredPath = configuredPathProvider
     }
 
     /// The child environment: the allowed keys of `base`, with `PATH` set from `searchPath` and the account's
@@ -44,7 +54,7 @@ public struct ClaudeLauncher: AgentLauncher {
     /// Locates `claude`, starts it in the project folder, and wraps it in a `ClaudeSession`.
     /// - Throws: `ExecutableLocatorError` if `claude` cannot be found, `ProcessLaunchError` if the process cannot start.
     public func launch(_ request: LaunchRequest) async throws -> LaunchedSession {
-        let location = try await locator.locate("claude", configuredPath: configuredPath)
+        let location = try await locator.locate("claude", configuredPath: configuredPath())
         let home = account?.homeDirectory ?? baseEnvironment["HOME"] ?? NSHomeDirectory()
         let environment = Self.environment(
             base: baseEnvironment,

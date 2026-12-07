@@ -53,4 +53,43 @@ import Testing
         #expect(RuleGlob(pattern: "git* status", mode: .command) == nil)
         #expect(RuleGlob(pattern: "   ", mode: .command) == nil)
     }
+
+    // MARK: - Path escapes in command mode (B1a)
+
+    private func command(_ pattern: String) throws -> RuleGlob {
+        try #require(RuleGlob(pattern: pattern, mode: .command))
+    }
+
+    @Test("a wildcard never matches an absolute or home path word")
+    func aWildcardNeverMatchesAnAbsolutePathWord() throws {
+        let glob = try command("cat *")
+        #expect(!glob.matches("cat /etc/hosts"))
+        #expect(!glob.matches("cat ~/x"))
+        #expect(glob.matches("cat src/a.txt"))
+    }
+
+    @Test("a wildcard never matches a parent escape word")
+    func aWildcardNeverMatchesAParentEscapeWord() throws {
+        #expect(!(try command("cat *")).matches("cat ../secret"))
+        #expect(!(try command("cat *")).matches("cat a/../../b"))
+        #expect(!(try command("git log *")).matches("git log main..HEAD"))
+    }
+
+    @Test("a wildcard after a literal prefix cannot reach an absolute word")
+    func aWildcardAfterALiteralPrefixCannotReachAnAbsoluteWord() throws {
+        #expect(!(try command("cat /etc/*")).matches("cat /etc/hosts"))
+    }
+
+    @Test("an exact pattern still matches an absolute path, literal characters are not checked")
+    func anExactPatternStillMatchesAnAbsolutePath() throws {
+        #expect((try command("cat /etc/hosts")).matches("cat /etc/hosts"))
+        #expect((try command("cat /etc/hosts*")).matches("cat /etc/hosts"))
+    }
+
+    @Test("a wildcard still matches the other words of a command")
+    func aWildcardStillMatchesOtherWords() throws {
+        let glob = try command("cp * /tmp/out")
+        #expect(glob.matches("cp a.txt /tmp/out"))
+        #expect(!glob.matches("cp /etc/x /tmp/out"))
+    }
 }

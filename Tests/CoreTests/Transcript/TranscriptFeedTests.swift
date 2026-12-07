@@ -153,8 +153,11 @@ struct TranscriptFeedTests {
         #expect(feed.transcript == nil)
     }
 
-    @Test("measure: prepending the records of a 64 MiB log", .disabled(if: ProcessInfo.processInfo.environment["AMW_MEASURE"] == nil))
-    func measurePrependOfALargeWindow() {
+    /// Measures the fold cost of prepending a 64 MiB-sized window and writes the result to
+    /// `.build/measure/prepend-older.txt` in the repository (gitignored). It asserts nothing about time; the decision
+    /// on Task 10 is taken from the file.
+    @Test("measure: prepending the records of a 64 MiB log")
+    func measurePrependOfALargeWindow() throws {
         // The fold cost depends on the item count: 40_000 turns of text, tool call and result, about the items of 64 MiB.
         var older: [AgentEventRecord] = []
         for turn in 0..<30_000 {
@@ -173,6 +176,12 @@ struct TranscriptFeedTests {
         feed.finishLoad(tail, sequence: 1, keepRecords: true)
         let clock = ContinuousClock()
         let elapsed = clock.measure { feed.prependOlder(older) }
-        print("MEASURE prependOlder \(older.count + tail.count) records: \(elapsed)")
+        let root = URL(filePath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let folder = root.appending(path: ".build/measure", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let line = "MEASURE prependOlder \(older.count + tail.count) records: \(elapsed)\n"
+        try line.write(to: folder.appending(path: "prepend-older.txt"), atomically: true, encoding: .utf8)
     }
 }

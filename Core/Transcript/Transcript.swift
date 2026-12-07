@@ -46,6 +46,14 @@ public struct Transcript: Sendable, Hashable {
     public private(set) var items: [TranscriptItem]
     public private(set) var latestPlan: Plan?
     private var nextID: Int
+    /// Index into `items` of the first tool item with each call id, as `applyToolResult` pairs results (#8).
+    private var toolIndex: [String: Int] = [:]
+    /// Index into `items` of the permission or question item with each request id.
+    private var requestIndex: [String: Int] = [:]
+    /// Indices of the permission and question items that are neither resolved nor superseded. A turn end or a process
+    /// exit supersedes these; a result for their tool call supersedes them. Keeps every fold step independent of the
+    /// size of the chat (#8).
+    private var openRequests: Set<Int> = []
 
     public init() {
         self.items = []
@@ -108,7 +116,31 @@ public struct Transcript: Sendable, Hashable {
     private mutating func add(_ make: (Int) -> TranscriptItem) {
         let id = nextID
         nextID += 1
-        items.append(make(id))
+        let index = items.count
+        let item = make(id)
+        items.append(item)
+        register(item, at: index)
+    }
+
+    private mutating func register(_ item: TranscriptItem, at index: Int) {
+        switch item {
+        case .tool(_, let call, _):
+            if toolIndex[call.id] == nil {
+                toolIndex[call.id] = index
+            }
+        case .permission(_, let request, let resolution, let superseded):
+            requestIndex[request.id] = index
+            if resolution == nil, !superseded {
+                openRequests.insert(index)
+            }
+        case .question(_, let question, let resolution, let superseded):
+            requestIndex[question.id] = index
+            if resolution == nil, !superseded {
+                openRequests.insert(index)
+            }
+        default:
+            break
+        }
     }
 
     private mutating func appendDiagnostics(_ line: String) {
@@ -120,20 +152,19 @@ public struct Transcript: Sendable, Hashable {
     }
 
     private mutating func applyToolResult(_ result: ToolResult) {
-        if let index = items.firstIndex(where: { item in
-            if case .tool(_, let call, _) = item { return call.id == result.toolCallId }
-            return false
-        }), case .tool(let id, let call, _) = items[index] {
+        if let index = toolIndex[result.toolCallId], case .tool(let id, let call, _) = items[index] {
             items[index] = .tool(id: id, call: call, result: result)
         } else {
             appendDiagnostics("tool result without a call: \(result.toolCallId)")
         }
-        for index in items.indices {
+        for index in openRequests {
             switch items[index] {
             case .permission(let id, let request, nil, false) where request.toolCallId == result.toolCallId:
                 items[index] = .permission(id: id, request: request, resolution: nil, superseded: true)
+                openRequests.remove(index)
             case .question(let id, let question, nil, false) where question.toolCallId == result.toolCallId:
                 items[index] = .question(id: id, question: question, resolution: nil, superseded: true)
+                openRequests.remove(index)
             default:
                 break
             }
@@ -141,20 +172,21 @@ public struct Transcript: Sendable, Hashable {
     }
 
     private mutating func applyResolution(_ resolution: RequestResolution) {
-        for index in items.indices {
-            switch items[index] {
-            case .permission(let id, let request, nil, let superseded) where request.id == resolution.requestId:
-                items[index] = .permission(id: id, request: request, resolution: resolution, superseded: superseded)
-            case .question(let id, let question, nil, let superseded) where question.id == resolution.requestId:
-                items[index] = .question(id: id, question: question, resolution: resolution, superseded: superseded)
-            default:
-                break
-            }
+        guard let index = requestIndex[resolution.requestId] else { return }
+        switch items[index] {
+        case .permission(let id, let request, nil, let superseded):
+            items[index] = .permission(id: id, request: request, resolution: resolution, superseded: superseded)
+            openRequests.remove(index)
+        case .question(let id, let question, nil, let superseded):
+            items[index] = .question(id: id, question: question, resolution: resolution, superseded: superseded)
+            openRequests.remove(index)
+        default:
+            break
         }
     }
 
     private mutating func supersedeUnresolvedRequests() {
-        for index in items.indices {
+        for index in openRequests {
             switch items[index] {
             case .permission(let id, let request, nil, false):
                 items[index] = .permission(id: id, request: request, resolution: nil, superseded: true)
@@ -164,15 +196,10 @@ public struct Transcript: Sendable, Hashable {
                 break
             }
         }
+        openRequests = []
     }
 
     private func containsRequest(_ requestId: String) -> Bool {
-        items.contains { item in
-            switch item {
-            case .permission(_, let request, _, _): request.id == requestId
-            case .question(_, let question, _, _): question.id == requestId
-            default: false
-            }
-        }
+        requestIndex[requestId] != nil
     }
 }

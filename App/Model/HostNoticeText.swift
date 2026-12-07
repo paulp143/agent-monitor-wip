@@ -20,6 +20,9 @@ enum HostNoticeText {
         case .instructionsNotApplied: return "Die Projektanweisungen wurden nicht übernommen. Die Session läuft ohne sie."
         case .modelSwitchFailed: return "Das Modell konnte nicht gewechselt werden. Die Session läuft mit dem bisherigen Modell weiter."
         case .resumedFromControl: return "Die Session war gestoppt und wurde über die CLI fortgesetzt."
+        case .ruleEvaluationTimedOut: return "Die Regelprüfung hat zu lange gedauert. Bitte selbst entscheiden."
+        case .stdinWriteTimedOut: return "Claude hat seine Eingabe nicht rechtzeitig gelesen. Die Session wurde gestoppt."
+        case .duplicateRequestId: return "Claude hat eine Anfrage-ID wiederholt. Falls Claude wartet, bitte den Turn abbrechen."
         }
     }
 }

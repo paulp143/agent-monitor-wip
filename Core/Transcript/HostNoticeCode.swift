@@ -25,4 +25,10 @@ public enum HostNoticeCode: String, Sendable, Hashable, CaseIterable {
     case modelSwitchFailed = "host.modelSwitchFailed"
     /// A control-channel message resumed a stopped session; the notice is logged before the message (D17).
     case resumedFromControl = "host.resumedFromControl"
+    /// The rule check did not finish in time; the request asks the user (B3). Published, not logged.
+    case ruleEvaluationTimedOut = "host.ruleEvaluationTimedOut"
+    /// Claude did not read its input in time; the session stops itself (B4). Logged.
+    case stdinWriteTimedOut = "host.stdinWriteTimedOut"
+    /// Claude repeated a request id; the repeat is not shown (B5). Logged.
+    case duplicateRequestId = "host.duplicateRequestId"
 }

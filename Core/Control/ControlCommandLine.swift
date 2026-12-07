@@ -140,6 +140,11 @@ public enum ControlCommandLine {
         var index = 0
         while index < options.count {
             let word = options[index]
+            if word == "--" {
+                // Everything after the terminator is a positional word, even when it starts with a dash.
+                parts.positional.append(contentsOf: options[(index + 1)...])
+                break
+            }
             if valueFlags.contains(word) {
                 guard index + 1 < options.count, !valueFlags.contains(options[index + 1]) else {
                     throw ControlUsageError(message: "\(word) needs a value.")

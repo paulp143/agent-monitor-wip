@@ -8,6 +8,8 @@ public enum ControlProtocol {
     public static let maxResponseBytes = 16 * 1024 * 1024
     public static let maxTextBytes = 64 * 1024
     public static let maxNameCharacters = 120
+    /// Bytes, not characters: combining marks add no grapheme cluster but do add bytes to the sidebar layout.
+    public static let maxNameBytes = 480
     public static let defaultTail = 200
     public static let tailRange = 1...1000
 }

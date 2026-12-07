@@ -86,7 +86,9 @@ struct ControlResponseTests {
         ]
         let filtered = ControlRecordFilter.apply(records, tail: 10, includeAll: false)
         #expect(filtered.map { $0.event.kind } == ["userMessage", "assistantText", "turnEnded"])
-        #expect(ControlRecordFilter.apply(records, tail: 1, includeAll: false).map { $0.event.kind } == ["turnEnded"])
+        // The last answer stays even when it is outside the tail.
+        #expect(ControlRecordFilter.apply(records, tail: 1, includeAll: false).map { $0.event.kind }
+            == ["assistantText", "turnEnded"])
     }
 
     @Test("assistant text is always kept by the default filter, even with tail 1")

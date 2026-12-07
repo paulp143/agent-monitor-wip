@@ -33,7 +33,7 @@ public enum ProtectedLocations {
     private static let dataVolumePrefix = "/System/Volumes/Data"
 
     /// `path` without the `/System/Volumes/Data` prefix, which names the same folders as the paths without it.
-    private static func withoutDataVolume(_ path: String) -> String {
+    static func withoutDataVolume(_ path: String) -> String {
         guard path == dataVolumePrefix || path.hasPrefix(dataVolumePrefix + "/") else { return path }
         let rest = path.dropFirst(dataVolumePrefix.count)
         return rest.isEmpty ? "/" : String(rest)

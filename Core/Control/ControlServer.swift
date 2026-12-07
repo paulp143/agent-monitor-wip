@@ -120,8 +120,11 @@ public final class ControlServer: Sendable {
             }
             return
         }
+        // The process tree is read now: a caller that writes its request and exits before the handler runs would otherwise
+        // look like a call from outside Sylvr (R11).
+        let timed = ControlPeer(uid: peer.uid, pid: peer.pid, ancestry: peer.pid.map { ProcessAncestry.chain(from: $0) })
         workQueue.async { [self] in
-            serve(client, peer: peer)
+            serve(client, peer: timed)
             connections.withLock { $0 -= 1 }
         }
     }

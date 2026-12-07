@@ -17,7 +17,7 @@ Sylvr ctl [--data-root <path>]   (Debug builds only)
   list
   start <project-dir> [--name <name>] [--model opus|sonnet|haiku]
   read  <session-id> [--tail <1…1000>] [--all]
-  send  <session-id> (<text> | -)      "-" reads the text from stdin
+  send  <session-id> [--] (<text> | -) "-" reads the text from stdin; after "--" every word is text
   help
 ```
 
@@ -31,11 +31,13 @@ Sylvr ctl [--data-root <path>]   (Debug builds only)
 Example:
 
 ```bash
-SYLVR=/Applications/Sylvr.app/Contents/MacOS/Sylvr
-$SYLVR ctl list
-$SYLVR ctl send 3f0c0e4a-0000-4000-8000-000000000001 "Run the tests and report."
-$SYLVR ctl read 3f0c0e4a-0000-4000-8000-000000000001 --tail 20
+/Applications/Sylvr.app/Contents/MacOS/Sylvr ctl list
+/Applications/Sylvr.app/Contents/MacOS/Sylvr ctl send 3f0c0e4a-0000-4000-8000-000000000001 -- "Run the tests and report."
+/Applications/Sylvr.app/Contents/MacOS/Sylvr ctl read 3f0c0e4a-0000-4000-8000-000000000001 --tail 20
 ```
+
+The full path is written out on purpose. The blocklist (R15) matches the executable by its name, and a shell variable
+such as `$SYLVR` hides the name from it.
 
 ## Claude Code
 

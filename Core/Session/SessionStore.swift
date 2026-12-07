@@ -817,25 +817,3 @@ public actor SessionStore {
         return "Claude did not accept the command."
     }
 }
-
-/// Resumes a continuation once, whichever of two tasks gets there first.
-private final class ResumeOnce<Value: Sendable>: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Value, Never>?>
-
-    init(_ continuation: CheckedContinuation<Value, Never>) {
-        self.continuation = Mutex(continuation)
-    }
-
-    func resume(returning value: Value) {
-        continuation.withLock { pending in
-            pending?.resume(returning: value)
-            pending = nil
-        }
-    }
-}
-
-extension ResumeOnce where Value == Void {
-    func resume() {
-        resume(returning: ())
-    }
-}

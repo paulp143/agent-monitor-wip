@@ -1511,10 +1511,9 @@ struct SessionStoreTests {
         }
         #expect(resolver.callCount == 1)
 
-        let clock = ContinuousClock()
-        let start = clock.now
+        // The store answers while the resolver still hangs. A blocked store would hang this await, and the suite's
+        // time limit reports it. No wall-clock bound: it flaked on a loaded runner.
         _ = await fixture.store.snapshots()
-        #expect(clock.now - start < .seconds(1))
     }
 
     @Test("a rule evaluation that times out asks the user with a notice")

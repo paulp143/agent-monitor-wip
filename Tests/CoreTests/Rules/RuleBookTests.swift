@@ -154,13 +154,36 @@ import Testing
         defer { resolver.release() }
         let context = RuleContext(project: project, agentKind: .claude, resolver: resolver)
 
-        let clock = ContinuousClock()
-        let start = clock.now
+        // The resolver blocks until released, so only the timeout can end this call. No wall-clock bound: on a loaded
+        // runner the timer may fire late, and the verdict is the contract.
         let verdict = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
                                           within: .milliseconds(50))
 
         #expect(verdict == .ask(.evaluationTimedOut))
-        #expect(clock.now - start < .seconds(1))
+    }
+
+    @Test("a full evaluation queue asks at once and queues nothing more (B3)")
+    func aFullQueueAsksAtOnceAndQueuesNothingMore() async throws {
+        let (base, book, project) = try makeBookAndProject()
+        defer { StorageTestSupport.remove(base) }
+        try book.add(rule("Read", "src/**", in: project))
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        defer { resolver.release() }
+        let context = RuleContext(project: project, agentKind: .claude, resolver: resolver)
+
+        // The first call blocks the serial queue; each further call is queued and times out.
+        for _ in 0..<RuleBook.maxPendingEvaluations {
+            let verdict = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                              within: .milliseconds(5))
+            #expect(verdict == .ask(.evaluationTimedOut))
+        }
+        #expect(book.pendingEvaluationCount == RuleBook.maxPendingEvaluations)
+
+        // The next request is refused at once: the count does not grow.
+        let refused = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                          within: .seconds(30))
+        #expect(refused == .ask(.evaluationTimedOut))
+        #expect(book.pendingEvaluationCount == RuleBook.maxPendingEvaluations)
     }
 
     @Test func anEvaluationWithinTheLimitReturnsTheVerdict() async throws {

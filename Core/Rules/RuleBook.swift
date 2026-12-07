@@ -25,6 +25,9 @@ public final class RuleBook: Sendable {
     private let storageGuard: RuleStorageGuard
     /// Serial: evaluations of one book run one after another, so a hanging volume cannot start more threads (B3).
     private let evaluationQueue = DispatchQueue(label: "agent-monitor-whip.rules.evaluate", qos: .userInitiated)
+    /// Admitted evaluations not yet finished (queued or running). Past `maxPendingEvaluations` requests ask at once.
+    private let pendingEvaluations = Mutex(0)
+    static let maxPendingEvaluations = 16
 
     /// Loads both files. A missing or unreadable file gives no rules, or an unconfirmed blocklist (fail closed).
     public init(root: URL, home: String = NSHomeDirectory()) {
@@ -78,16 +81,33 @@ public final class RuleBook: Sendable {
     public func evaluate(_ request: PermissionRequest, context: RuleContext, within timeout: Duration) async -> RuleVerdict {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
-            let timer = Task {
-                try? await Task.sleep(for: timeout)
+            // A dispatch timer, not a Task: the timer must fire while the cooperative pool is busy (a Task timer was late
+            // on a loaded CI runner). It is not cancelled: a timer that fires after the evaluation finished resumes nothing.
+            let components = timeout.components
+            let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
                 once.resume(returning: .ask(.evaluationTimedOut))
+            }
+            // Queued evaluations are bounded. Past the bound a request asks at once and is not queued, so a hanging volume
+            // cannot pile up blocks (B3). The queue drains as soon as the hung call returns.
+            let admitted = pendingEvaluations.withLock { pending -> Bool in
+                guard pending < Self.maxPendingEvaluations else { return false }
+                pending += 1
+                return true
+            }
+            guard admitted else {
+                once.resume(returning: .ask(.evaluationTimedOut))
+                return
             }
             evaluationQueue.async {
                 once.resume(returning: self.evaluate(request, context: context))
-                timer.cancel()
+                self.pendingEvaluations.withLock { $0 -= 1 }
             }
         }
     }
+
+    /// Evaluations admitted to the queue and not yet finished.
+    var pendingEvaluationCount: Int { pendingEvaluations.withLock { $0 } }
 
     /// Saves a rule and makes it active. Refused if the rule is invalid, or if the rules file exists but cannot be read.
     public func add(_ rule: AutoRule) throws(RuleBookError) {

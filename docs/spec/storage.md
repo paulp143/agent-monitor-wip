@@ -7,7 +7,8 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 ## Directory
 
 - Root: `~/Library/Application Support/agent-monitor-whip/` (D6). A Debug run may use `--data-root <path>` (Q8, compiled out
-  in Release).
+  in Release). `--chat-tail-bytes N` (Debug only): a chat loads N bytes at once instead of 16 MiB, to try "Ältere laden"
+  with a short session.
 - `<root>/.lock`: the lock file of the running app instance.
 - `<root>/sessions/`: one `<uuid>.jsonl` (the log) and one `<uuid>.json` (the metadata) per session.
 - Leftover `<uuid>.json.<UUID>.tmp` files and `<uuid>.jsonl` logs without a `<uuid>.json` are ignored on load. At
@@ -57,8 +58,13 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 ## Chat load (S6)
 
 `transcript()` reads at most the last 16 MiB of a log. The cut line is dropped without being counted as skipped, and
-`SessionLogContents.truncatedHead` tells the App to show "Ältere Einträge wurden nicht geladen." A resolution whose
+`SessionLogContents.truncatedHead` tells the App that the chat starts after the start of the log. A resolution whose
 request was cut off is ignored by the transcript fold.
+
+Older entries are loaded on demand ("Ältere laden", #8): each click reads the 16 MiB window before the first loaded line
+(`SessionLogReader.readWindow`) and folds the chat again. At most three older windows (64 MiB with the tail); then a
+notice replaces the button. Bytes appended meanwhile are not read by the window; live records keep arriving through the
+feed. The records of a chat are kept in memory only when its tail was cut, so that an older window can be put in front.
 
 ## Delete (S6, D5, D6)
 

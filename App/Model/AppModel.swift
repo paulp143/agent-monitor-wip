@@ -34,8 +34,12 @@ final class AppModel {
             }
         }
     }
-    /// Sessions whose chat shows only the end of the log: older entries were not loaded (Q3, S6).
-    private(set) var olderEntriesNotLoaded: Set<SessionID> = []
+    /// Sessions whose chat starts after the start of the log: where the next older window ends (#8).
+    private(set) var olderCursors: [SessionID: OlderLogCursor] = [:]
+    /// Sessions with an older window being read.
+    private(set) var loadingOlder: Set<SessionID> = []
+    /// The item the chat scrolls to after an older window was put in front.
+    @ObservationIgnored private var olderAnchors: [SessionID: Int] = [:]
     /// Set by a notification click: the chat that should scroll to its first pending card (S6 item 4).
     private(set) var revealRequest: SessionID?
     /// Set when the data folder cannot be used (for example a second app instance, Q9).
@@ -64,6 +68,7 @@ final class AppModel {
     @ObservationIgnored private var controlServer: ControlServer?
     @ObservationIgnored private let rules: RuleBook?
     @ObservationIgnored private let dataRoot: URL
+    @ObservationIgnored private let chatTailBytes: Int
     @ObservationIgnored private let locator: ExecutableLocator
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
@@ -77,6 +82,7 @@ final class AppModel {
         let argument = environment.claudePath
         self.rules = ruleBook
         self.dataRoot = dataRoot
+        self.chatTailBytes = environment.chatTailBytes
         self.locator = locator
         self.claudePathArgument = argument
         do {
@@ -450,7 +456,9 @@ final class AppModel {
         case .removed(let id):
             snapshots[id] = nil
             feeds[id] = nil
-            olderEntriesNotLoaded.remove(id)
+            olderCursors[id] = nil
+            loadingOlder.remove(id)
+            olderAnchors[id] = nil
             if revealRequest == id {
                 revealRequest = nil
             }
@@ -470,16 +478,42 @@ final class AppModel {
         guard feeds[id, default: TranscriptFeed()].beginLoad() else { return }
         Task {
             do {
-                let loaded = try await store.transcript(id)
-                if loaded.contents.truncatedHead {
-                    olderEntriesNotLoaded.insert(id)
-                }
-                feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence)
+                let loaded = try await store.transcript(id, tailBytes: chatTailBytes)
+                let cursor = OlderLogCursor(tail: loaded.contents)
+                olderCursors[id] = cursor
+                feeds[id]?.finishLoad(loaded.contents.records, sequence: loaded.sequence, keepRecords: cursor != nil)
             } catch {
                 feeds[id]?.failLoad()
                 transientMessage = Self.message(for: error)
             }
         }
+    }
+
+    /// Reads the next older window of the log and puts it in front of the chat (#8).
+    func loadOlder(_ id: SessionID) {
+        guard let store, let cursor = olderCursors[id], cursor.canLoadMore, !loadingOlder.contains(id) else { return }
+        loadingOlder.insert(id)
+        Task {
+            defer { loadingOlder.remove(id) }
+            do {
+                let window = try await store.olderTranscript(id, before: cursor.offset, maxBytes: chatTailBytes)
+                guard let before = feeds[id]?.transcript?.items.count else { return }
+                let anchor = feeds[id]?.prependOlder(window.records)
+                // The anchor is stored only if this load changes the item count, so the next live message does not
+                // scroll to a stale anchor.
+                if let anchor, let after = feeds[id]?.transcript?.items.count, after > before {
+                    olderAnchors[id] = anchor
+                }
+                olderCursors[id] = cursor.advanced(by: window)
+            } catch {
+                transientMessage = Self.message(for: error)
+            }
+        }
+    }
+
+    /// The item to scroll to after `loadOlder`, once.
+    func takeOlderAnchor(_ id: SessionID) -> Int? {
+        olderAnchors.removeValue(forKey: id)
     }
 
     /// Clears turn end, error and crash for a chat the user is looking at. Never answers a request (D12).

@@ -7,8 +7,12 @@ struct AppEnvironment {
     let dataRoot: URL
     /// The `claude` executable to start instead of the one on the search path. Only a Debug run (`--claude-path`).
     let claudePath: String?
+    /// The bytes of log a chat loads at once (tail and each older window). `SessionLogReader.tailBytes`, or the
+    /// `--chat-tail-bytes` of a Debug run, so "Ältere laden" can be tried with a short session (#8).
+    let chatTailBytes: Int
 
-    /// The environment of this launch. `--data-root` and `--claude-path` are read in Debug builds only (Q8).
+    /// The environment of this launch. `--data-root`, `--claude-path` and `--chat-tail-bytes` are read in Debug builds
+    /// only (Q8).
     static func current(arguments: [String] = CommandLine.arguments) -> AppEnvironment {
         #if DEBUG
         let dataRoot = value(after: "--data-root", in: arguments).map {
@@ -17,11 +21,17 @@ struct AppEnvironment {
         let claudePath = value(after: "--claude-path", in: arguments).map {
             URL(filePath: $0).standardizedFileURL.path(percentEncoded: false)
         }
+        let chatTailBytes = value(after: "--chat-tail-bytes", in: arguments).flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
         #else
         let dataRoot: URL? = nil
         let claudePath: String? = nil
+        let chatTailBytes: Int? = nil
         #endif
-        return AppEnvironment(dataRoot: dataRoot ?? defaultDataRoot(), claudePath: claudePath)
+        return AppEnvironment(
+            dataRoot: dataRoot ?? defaultDataRoot(),
+            claudePath: claudePath,
+            chatTailBytes: chatTailBytes ?? SessionLogReader.tailBytes
+        )
     }
 
     private static func defaultDataRoot() -> URL {

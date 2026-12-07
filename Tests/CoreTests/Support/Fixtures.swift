@@ -18,7 +18,7 @@ enum ClaudeFixture {
     static let scenarioNames = [
         "ask_user", "cancel", "error_kill", "error_model", "file_edit", "permission_allow", "permission_deny",
         "resume_1", "resume_2", "text", "thinking", "todo", "tool_result", "turn_end",
-        "append_prompt", "set_model",
+        "append_prompt", "set_model", "file_write",
     ]
 
     static let directories = ["meta", "in", "out", "err"]

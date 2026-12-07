@@ -60,4 +60,34 @@ import Testing
         #expect(Blocklist.currentDraftVersion == 3)
         #expect(Blocklist.draft.draftVersion == 3)
     }
+
+    // MARK: - Sensitive file names in Bash words (B1b)
+
+    @Test("Bash words naming sensitive files match the Read name entries")
+    func bashWordsNamingSensitiveFilesMatchTheReadEntries() {
+        #expect(Blocklist.draft.match(bash("cat .env"), relativePath: nil)
+            == BlocklistEntry(toolName: "Read", pattern: "**/.env*"))
+        for command in ["cat config/.env.local", "cat ~/.ssh/id_rsa", "openssl x509 -in cert.PEM",
+                        "tool --key=id_ed25519", "grep -r X 'secrets/.env'"] {
+            #expect(Blocklist.draft.match(bash(command), relativePath: nil) != nil, "\(command)")
+        }
+    }
+
+    @Test("Bash words without sensitive names are not matched by the path entries")
+    func bashWordsWithoutSensitiveNamesAreNotMatchedByPathEntries() {
+        #expect(Blocklist.draft.match(bash("cat README.md"), relativePath: nil) == nil)
+        #expect(Blocklist.draft.match(bash("ls src"), relativePath: nil) == nil)
+    }
+
+    @Test("an added Read name entry applies to Bash words")
+    func anAddedReadNameEntryAppliesToBashWords() {
+        let list = Blocklist.draft.adding([BlocklistEntry(toolName: "Read", pattern: "**/*.key")])
+        #expect(list.match(bash("cat server.key"), relativePath: nil) != nil)
+    }
+
+    @Test("a Read entry with a directory pattern does not apply to Bash words")
+    func aReadEntryWithADirectoryPatternDoesNotApplyToBashWords() {
+        let list = Blocklist.draft.adding([BlocklistEntry(toolName: "Read", pattern: "secrets/**")])
+        #expect(list.match(bash("cat secrets/a"), relativePath: nil) == nil)
+    }
 }

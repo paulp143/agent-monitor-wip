@@ -22,6 +22,7 @@ struct ClaudeMapperFixtureTests {
         ],
         "permission_allow": ["sessionInfo", "toolCall", "permissionRequest", "rateLimit", "toolResult", "assistantText", "turnEnded"],
         "permission_deny": ["sessionInfo", "toolCall", "permissionRequest", "rateLimit", "toolResult", "assistantText", "turnEnded"],
+        "file_write": ["sessionInfo", "toolCall", "permissionRequest", "rateLimit", "toolResult", "assistantText", "turnEnded"],
         "resume_1": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
         "resume_2": ["sessionInfo", "assistantText", "rateLimit", "turnEnded"],
         "set_model": ["unknown", "unknown", "sessionInfo", "assistantText", "turnEnded"],
@@ -75,7 +76,7 @@ struct ClaudeMapperFixtureTests {
         #expect(try Self.map(scenario).map(\.kind) == expected)
     }
 
-    @Test("the golden table covers exactly the sixteen recordings")
+    @Test("the golden table covers exactly the seventeen recordings")
     func goldenTableIsComplete() {
         #expect(Set(Self.expectedKinds.keys) == Set(ClaudeFixture.scenarioNames))
     }

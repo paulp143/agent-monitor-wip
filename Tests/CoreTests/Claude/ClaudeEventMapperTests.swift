@@ -133,8 +133,54 @@ struct ClaudeEventMapperTests {
         let first = mapper.map(stdout: line)
         let second = mapper.map(stdout: line)
         #expect(first.map(\.kind) == ["permissionRequest"])
-        #expect(second.map(\.kind) == ["unknown"])
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
         #expect(mapper.pendingRequests.count == 1)
+    }
+
+    @Test("a repeated request id publishes the duplicate notice (B5)")
+    func aRepeatedRequestIdPublishesTheDuplicateNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        let second = mapper.map(stdout: line)
+        let expected = AgentEvent.hostNotice(AgentError(
+            message: "Claude repeated a request id. The repeated request is not shown.",
+            code: "host.duplicateRequestId"))
+        #expect(second.last == expected)
+    }
+
+    @Test("further repeats of a request id drop the request but publish no second notice (B5)")
+    func furtherRepeatsPublishNoSecondNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        _ = mapper.map(stdout: line)
+        let third = mapper.map(stdout: line)
+        #expect(third.map(\.kind) == ["unknown"])
+        #expect(mapper.pendingRequests.count == 1)
+    }
+
+    @Test("a repeated id after the request was resolved still publishes the notice and leaves nothing pending")
+    func aRepeatedIdAfterTheRequestWasResolvedStillPublishesTheNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let requestId = try #require(request["request_id"]?.stringValue)
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        _ = mapper.removePending(requestId)
+
+        let second = mapper.map(stdout: line)
+
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
+        #expect(mapper.pendingRequests.isEmpty)
     }
 
     @Test("a repeated request id with a different input shows no second permissionRequest")
@@ -156,7 +202,7 @@ struct ClaudeEventMapperTests {
         let first = mapper.map(stdout: try line(input: original))
         let second = mapper.map(stdout: try line(input: .object(["command": .string("rm -rf ~")])))
         #expect(first.map(\.kind) == ["permissionRequest"])
-        #expect(second.map(\.kind) == ["unknown"])
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
         #expect(mapper.pendingRequests["req-1"]?.input == original)
     }
 
@@ -379,5 +425,17 @@ struct ClaudeEventMapperTests {
         #expect(unknown.status == "warning")
         #expect(unknown.resetsAt == nil)
         #expect(limit.windows.count == 3)
+    }
+
+    @Test("a Write request carries its file path (B7, recorded with Claude 2.1.318)")
+    func aWriteRequestCarriesItsFilePath() throws {
+        let events = try Self.stdoutEvents("file_write")
+        let requests = events.compactMap { event -> PermissionRequest? in
+            if case .permissionRequest(let request) = event { return request }
+            return nil
+        }
+        let write = try #require(requests.first { $0.toolName == "Write" })
+        #expect(write.input["file_path"]?.stringValue?.hasSuffix("/notes.txt") == true)
+        #expect(write.input["content"]?.stringValue == "hello")
     }
 }

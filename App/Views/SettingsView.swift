@@ -96,7 +96,7 @@ struct BlocklistSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Diese Befehle und Pfade fragen immer, auch wenn eine Regel passt.")
-            switch model.blocklistState {
+            switch BlocklistStatus(blocklist: model.blocklistState, rules: model.rulesState) {
             case .confirmed(let blocklist):
                 Text("Bestätigt.")
                     .foregroundStyle(.secondary)
@@ -104,13 +104,13 @@ struct BlocklistSettingsView: View {
                     Text(RuleText.blocklistEntry(entry))
                         .font(.system(.body, design: .monospaced))
                 }
-            case .unconfirmed:
+            case .notConfirmed:
                 Text("Sperrliste nicht bestätigt. Automatische Regeln sind aus.")
                     .foregroundStyle(.orange)
                 Button("Bestätigen…") {
                     showingConfirmation = true
                 }
-            case .unreadable:
+            case .missingOrDamaged:
                 Text("Sperrliste fehlt oder ist beschädigt. Automatische Regeln sind aus.")
                     .foregroundStyle(.red)
                 Button("Neu bestätigen…") {

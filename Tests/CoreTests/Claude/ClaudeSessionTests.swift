@@ -704,6 +704,80 @@ struct ClaudeSessionTests {
         }
         _ = await session.stop()
     }
+
+    // MARK: - stdin write limit (B4)
+
+    @Test("a prompt write that the child never reads times out and stops the session")
+    func aPromptWriteThatTheChildNeverReadsTimesOutAndStopsTheSession() async throws {
+        let process = try Fake.launch("exec sleep 60", files: [])
+        let session = ClaudeSession(process: process, resumedSessionId: nil, afterWrite: {},
+                                    stdinWriteTimeout: .milliseconds(200), stallStopPolicy: ProcessTestSupport.fastStop)
+        let events = EventCollector(session.subscribe())
+        let clock = ContinuousClock()
+        let start = clock.now
+
+        await #expect(throws: ClaudeSessionError.self) {
+            try await session.send(prompt: String(repeating: "a", count: 1 << 20))
+        }
+        try await events.waitUntil { collected in
+            collected.contains { if case .processExited = $0 { return true } else { return false } }
+        }
+
+        #expect(clock.now - start < .seconds(5))
+        let notices = events.snapshot.filter { event in
+            if case .hostNotice(let error) = event { return error.code == HostNoticeCode.stdinWriteTimedOut.rawValue }
+            return false
+        }
+        #expect(notices.count == 1)
+        if case .processExited(let exit) = events.snapshot.last {
+            #expect(exit.stopRequested)
+        } else {
+            Issue.record("the last event is not processExited")
+        }
+    }
+
+    @Test("a write within the limit raises no timeout notice")
+    func aWriteWithinTheLimitRaisesNoTimeoutNotice() async throws {
+        let process = try Fake.launch("exec cat >/dev/null", files: [])
+        let session = ClaudeSession(process: process, resumedSessionId: nil, afterWrite: {},
+                                    stdinWriteTimeout: .seconds(5), stallStopPolicy: ProcessTestSupport.fastStop)
+        let events = EventCollector(session.subscribe())
+
+        try await session.send(prompt: String(repeating: "a", count: 1 << 20))
+        _ = await session.stop(ProcessTestSupport.fastStop)
+
+        let notices = events.snapshot.filter { event in
+            if case .hostNotice(let error) = event { return error.code == HostNoticeCode.stdinWriteTimedOut.rawValue }
+            return false
+        }
+        #expect(notices.isEmpty)
+    }
+
+    // MARK: - Repeated request id (B5)
+
+    @Test("a repeated request id is reported and the first request can still be answered")
+    func aRepeatedRequestIdIsReportedAndTheFirstRequestCanStillBeAnswered() async throws {
+        let directory = try ProcessTestSupport.makeTemporaryDirectory()
+        defer { ProcessTestSupport.removeDirectory(directory) }
+        let records = try ClaudeFixture.load("permission_allow")
+        let end = try #require(records.firstIndex { $0.dir == "out" && $0.line["type"]?.stringValue == "control_request" })
+        var lines = try Fake.outTexts(records[...end])
+        if let request = lines.last { lines.append(request) }
+        let out = try Fake.writeLines(lines, named: "out.ndjson", in: directory)
+        let requestId = try #require(records[end].line["request_id"]?.stringValue)
+        let session = ClaudeSession(process: try Fake.launch("cat \"$1\"; exec cat >&2", files: [out]), resumedSessionId: nil)
+        let events = EventCollector(session.subscribe())
+        session.start()
+
+        try await events.waitUntil { $0.contains { $0.kind == "hostNotice" } }
+        #expect(events.snapshot.filter { $0.kind == "permissionRequest" }.count == 1)
+        #expect(await attemptRespond(session, requestId) == nil)
+
+        _ = await session.stop(ProcessTestSupport.stopPolicy(expecting: .closeStdin))
+        await session.waitUntilFinished()
+        await events.finished()
+    }
+
 }
 
 /// Pauses the sender after each stdin write, until `release()`. Lets a test cancel an auto-allow while its write is
@@ -734,5 +808,5 @@ private actor WriteHold {
             waiter.resume()
         }
     }
-}
 
+}

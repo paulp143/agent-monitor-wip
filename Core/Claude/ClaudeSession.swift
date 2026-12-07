@@ -85,6 +85,8 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
         var stopPublished = false
         var finished = false
         var finishWaiters: [CheckedContinuation<Void, Never>] = []
+        /// Set once the stdin watchdog has fired: the notice is published once, and the session stops itself (B4).
+        var stdinStalled = false
     }
 
     private let process: ChildProcess
@@ -95,6 +97,13 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
     private let state = Mutex(State())
     /// Test seam: awaited by the sender after each write, before the job's result is reported.
     private let afterWrite: @Sendable () async -> Void
+    /// How long one stdin write may take before the session is reported and stopped (B4).
+    private let stdinWriteTimeout: Duration
+    /// The stop policy used when a stdin write stalls (B4).
+    private let stallStopPolicy: StopPolicy
+
+    /// The limit for one stdin write: a child that does not read its input within it is stopped (B4).
+    public static let defaultStdinWriteTimeout: Duration = .seconds(10)
 
     /// Stores the state only: starts no task and emits nothing.
     public convenience init(process: ChildProcess, resumedSessionId: String?) {
@@ -102,14 +111,21 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
     }
 
     /// Internal seam for tests: `afterWrite` runs in the sender between the process write and the job completion.
-    convenience init(process: ChildProcess, resumedSessionId: String?, afterWrite: @escaping @Sendable () async -> Void) {
-        self.init(designatedProcess: process, resumedSessionId: resumedSessionId, afterWrite: afterWrite)
+    convenience init(process: ChildProcess, resumedSessionId: String?, afterWrite: @escaping @Sendable () async -> Void,
+                     stdinWriteTimeout: Duration = ClaudeSession.defaultStdinWriteTimeout,
+                     stallStopPolicy: StopPolicy = .standard) {
+        self.init(designatedProcess: process, resumedSessionId: resumedSessionId, afterWrite: afterWrite,
+                  stdinWriteTimeout: stdinWriteTimeout, stallStopPolicy: stallStopPolicy)
     }
 
-    private init(designatedProcess process: ChildProcess, resumedSessionId: String?, afterWrite: @escaping @Sendable () async -> Void) {
+    private init(designatedProcess process: ChildProcess, resumedSessionId: String?,
+                 afterWrite: @escaping @Sendable () async -> Void,
+                 stdinWriteTimeout: Duration, stallStopPolicy: StopPolicy) {
         self.process = process
         self.resumedSessionId = resumedSessionId
         self.afterWrite = afterWrite
+        self.stdinWriteTimeout = stdinWriteTimeout
+        self.stallStopPolicy = stallStopPolicy
         let (stream, continuation) = AsyncStream<Job>.makeStream(bufferingPolicy: .unbounded)
         self.jobStream = stream
         self.jobs = continuation
@@ -383,15 +399,41 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
                 continue
             }
             let result: Result<Void, ClaudeSessionError>
+            // The watchdog reports a stalled write and stops the session. The write itself keeps its real outcome:
+            // once the child is gone it fails, so no line can arrive after the stop (B4).
+            let watchdog = Task { [self] in
+                do {
+                    try await Task.sleep(for: stdinWriteTimeout)
+                } catch {
+                    return
+                }
+                stdinStalled()
+            }
             do {
                 try await process.send(line: job.line)
                 result = .success(())
             } catch {
                 result = .failure(Self.claudeError(error))
             }
+            watchdog.cancel()
             await afterWrite()
             job.completion(result)
         }
+    }
+
+    /// Reports a stalled stdin write once, and stops the session with the stall policy (B4). A session that is already
+    /// stopping or finished gets no notice and no second stop: the user has already ended it.
+    private func stdinStalled() {
+        let first = state.withLock { state -> Bool in
+            guard !state.stdinStalled, !state.stopPublished, !state.finished else { return false }
+            state.stdinStalled = true
+            return true
+        }
+        guard first else { return }
+        events.yield(.hostNotice(AgentError(
+            message: "Claude did not read its input in time. The session is stopped.",
+            code: HostNoticeCode.stdinWriteTimedOut.rawValue)))
+        Task { _ = await self.stop(self.stallStopPolicy) }
     }
 
     /// `waitForExit` throws only if the waiting task is cancelled; the lifecycle task is never cancelled.

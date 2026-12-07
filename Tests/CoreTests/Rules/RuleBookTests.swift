@@ -114,4 +114,104 @@ import Testing
             #expect(RuleBook(root: root).rulesState == .loaded([]))
         }
     }
+
+    @Test func theRuleBookGuardsItsOwnStorageRoot() throws {
+        let root = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(root) }
+        let project = Project(directory: root)
+        let book = RuleBook(root: root)
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_000))
+        try book.add(rule("Bash", "cp x rules.json", in: project))
+        let context = RuleContext(project: project, agentKind: .claude, resolver: RealpathResolver())
+
+        #expect(book.evaluate(bash("cp x rules.json"), context: context) == .ask(.ruleStorage))
+        #expect(book.evaluate(bash("cp x \(root.path(percentEncoded: false))/blocklist.json"), context: context)
+            == .ask(.ruleStorage))
+    }
+
+    private func readRequest(_ path: String) -> PermissionRequest {
+        PermissionRequest(id: "req-3", toolName: "Read", input: ["file_path": .string(path)])
+    }
+
+    /// A scratch folder with the storage at `data/` and a project at `project/`, side by side: a project path does not
+    /// name the storage (B2). The book has a confirmed blocklist.
+    private func makeBookAndProject() throws -> (base: URL, book: RuleBook, project: Project) {
+        let base = try StorageTestSupport.makeScratchFolder()
+        let storage = base.appending(path: "data", directoryHint: .isDirectory)
+        let folder = base.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let book = RuleBook(root: storage)
+        try book.confirmBlocklist(at: Date(timeIntervalSince1970: 1_796_379_000))
+        return (base, book, Project(directory: folder))
+    }
+
+    @Test func aSlowResolverTimesOutAndAsks() async throws {
+        let (base, book, project) = try makeBookAndProject()
+        defer { StorageTestSupport.remove(base) }
+        try book.add(rule("Read", "src/**", in: project))
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        defer { resolver.release() }
+        let context = RuleContext(project: project, agentKind: .claude, resolver: resolver)
+
+        // The resolver blocks until released, so only the timeout can end this call. No wall-clock bound: on a loaded
+        // runner the timer may fire late, and the verdict is the contract.
+        let verdict = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                          within: .milliseconds(50))
+
+        #expect(verdict == .ask(.evaluationTimedOut))
+    }
+
+    @Test("a full evaluation queue asks at once and queues nothing more (B3)")
+    func aFullQueueAsksAtOnceAndQueuesNothingMore() async throws {
+        let (base, book, project) = try makeBookAndProject()
+        defer { StorageTestSupport.remove(base) }
+        try book.add(rule("Read", "src/**", in: project))
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        defer { resolver.release() }
+        let context = RuleContext(project: project, agentKind: .claude, resolver: resolver)
+
+        // The first call blocks the serial queue; each further call is queued and times out.
+        for _ in 0..<RuleBook.maxPendingEvaluations {
+            let verdict = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                              within: .milliseconds(5))
+            #expect(verdict == .ask(.evaluationTimedOut))
+        }
+        #expect(book.pendingEvaluationCount == RuleBook.maxPendingEvaluations)
+
+        // The next request is refused at once: the count does not grow.
+        let refused = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                          within: .seconds(30))
+        #expect(refused == .ask(.evaluationTimedOut))
+        #expect(book.pendingEvaluationCount == RuleBook.maxPendingEvaluations)
+    }
+
+    @Test func anEvaluationWithinTheLimitReturnsTheVerdict() async throws {
+        let (base, book, project) = try makeBookAndProject()
+        defer { StorageTestSupport.remove(base) }
+        let lsRule = rule("Bash", "ls src", in: project)
+        try book.add(lsRule)
+        let context = RuleContext(project: project, agentKind: .claude, resolver: RealpathResolver())
+
+        let verdict = await book.evaluate(bash("ls src"), context: context, within: .seconds(2))
+
+        #expect(verdict == .allow(lsRule))
+    }
+
+    @Test func aReleasedResolverLetsTheNextEvaluationThrough() async throws {
+        let (base, book, project) = try makeBookAndProject()
+        defer { StorageTestSupport.remove(base) }
+        let readRule = rule("Read", "src/**", in: project)
+        try book.add(readRule)
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        let context = RuleContext(project: project, agentKind: .claude, resolver: resolver)
+
+        let first = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                        within: .milliseconds(50))
+        #expect(first == .ask(.evaluationTimedOut))
+        resolver.release()
+        let second = await book.evaluate(readRequest(project.path + "/src/a.swift"), context: context,
+                                         within: .seconds(2))
+        #expect(second == .allow(readRule))
+    }
 }

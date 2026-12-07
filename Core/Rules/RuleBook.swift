@@ -10,7 +10,8 @@ public enum RuleBookError: Error, Sendable, Hashable {
 }
 
 /// The rules and the blocklist of the app, read from the storage root and kept in memory (S7). `evaluate` is
-/// synchronous and runs no I/O apart from the path resolver, so the session store can call it in its pipeline.
+/// synchronous and runs no I/O apart from the path resolver. The async `evaluate(_:context:within:)` runs the same
+/// evaluation on a serial queue with a time limit, so the session store does not block on a hanging volume (B3).
 public final class RuleBook: Sendable {
     private struct Snapshot: Sendable {
         var rules: RuleFile.RulesState
@@ -20,11 +21,19 @@ public final class RuleBook: Sendable {
 
     private let root: URL
     private let snapshot: Mutex<Snapshot>
+    /// Requests that name the storage root or a rule file always ask (B2).
+    private let storageGuard: RuleStorageGuard
+    /// Serial: evaluations of one book run one after another, so a hanging volume cannot start more threads (B3).
+    private let evaluationQueue = DispatchQueue(label: "agent-monitor-whip.rules.evaluate", qos: .userInitiated)
+    /// Admitted evaluations not yet finished (queued or running). Past `maxPendingEvaluations` requests ask at once.
+    private let pendingEvaluations = Mutex(0)
+    static let maxPendingEvaluations = 16
 
     /// Loads both files. A missing or unreadable file gives no rules, or an unconfirmed blocklist (fail closed).
-    public init(root: URL) {
+    public init(root: URL, home: String = NSHomeDirectory()) {
         self.root = root
         self.snapshot = Mutex(Self.load(root))
+        self.storageGuard = RuleStorageGuard(storageRoot: root, home: home)
     }
 
     /// Invalid rules are dropped on load, so they never match (S7 F6). Errors carry file names only.
@@ -62,8 +71,43 @@ public final class RuleBook: Sendable {
         if case .confirmed(let confirmed) = state.blocklist {
             blocklist = confirmed
         }
-        return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist)
+        return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist,
+                                   storageGuard: storageGuard)
     }
+
+    /// Evaluates on the rule book's serial queue, off the caller's actor (B3). After `timeout` the verdict is
+    /// `.ask(.evaluationTimedOut)`. The evaluation is not cancelled: its late result is dropped. A hanging volume makes
+    /// later evaluations queue and time out too, and they ask; they never allow.
+    public func evaluate(_ request: PermissionRequest, context: RuleContext, within timeout: Duration) async -> RuleVerdict {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            // A dispatch timer, not a Task: the timer must fire while the cooperative pool is busy (a Task timer was late
+            // on a loaded CI runner). It is not cancelled: a timer that fires after the evaluation finished resumes nothing.
+            let components = timeout.components
+            let seconds = Double(components.seconds) + Double(components.attoseconds) / 1e18
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
+                once.resume(returning: .ask(.evaluationTimedOut))
+            }
+            // Queued evaluations are bounded. Past the bound a request asks at once and is not queued, so a hanging volume
+            // cannot pile up blocks (B3). The queue drains as soon as the hung call returns.
+            let admitted = pendingEvaluations.withLock { pending -> Bool in
+                guard pending < Self.maxPendingEvaluations else { return false }
+                pending += 1
+                return true
+            }
+            guard admitted else {
+                once.resume(returning: .ask(.evaluationTimedOut))
+                return
+            }
+            evaluationQueue.async {
+                once.resume(returning: self.evaluate(request, context: context))
+                self.pendingEvaluations.withLock { $0 -= 1 }
+            }
+        }
+    }
+
+    /// Evaluations admitted to the queue and not yet finished.
+    var pendingEvaluationCount: Int { pendingEvaluations.withLock { $0 } }
 
     /// Saves a rule and makes it active. Refused if the rule is invalid, or if the rules file exists but cannot be read.
     public func add(_ rule: AutoRule) throws(RuleBookError) {

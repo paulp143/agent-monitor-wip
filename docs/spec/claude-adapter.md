@@ -43,6 +43,7 @@ unmapped content block.
 | `control_request`, `can_use_tool`, `tool_name == "AskUserQuestion"`, `questions` parse | `question(UserQuestion)` |
 | `control_request`, `can_use_tool`, other tools, or `questions` do not parse | `permissionRequest(...)` (never stalls Claude) |
 | `control_request`, other subtype, or no `tool_name` | `unknown` (OPEN-2) |
+| `can_use_tool` with a request id seen before in this session | `unknown` and `hostNotice(host.duplicateRequestId)`. The first request stays pending; nothing is answered (B5) |
 | `rate_limit_event` with string `rate_limit_info.status` | `rateLimit(status, limitType, resetsAt, windows, isUsingOverage)`. `resetsAt` is epoch seconds (T0, S8); `windows` from `unifiedWindows`, sorted by key, unknown keys kept |
 | `rate_limit_event` without a string status | `unknown` (no status is invented) |
 | `result` with boolean `is_error` | `turnEnded`, see Turn outcome. A `result` without `is_error` is `unknown` |
@@ -56,7 +57,8 @@ unmapped content block.
 attached only if the line holds exactly one `tool_result` block.
 
 `FileEdit`: Edit only, as `FileEdit(path: file_path, [TextReplacement(old_string, new_string)])`. Write and MultiEdit give
-`[]` until a recording shows their input (OPEN-1).
+`[]` (OPEN-1). The Write input is recorded (`file_path`, `content`; `file_write.ndjson`). Claude 2.1.318 did not offer
+MultiEdit: the `file_multiedit` scenario got an Edit request instead, so there is no MultiEdit recording.
 
 `TurnEnd` fields are copied from the result: `subtype`, `stop_reason`, `terminal_reason`, `result` (as `resultText`,
 absent in cancel), `errors` (only if every element is a string, OPEN-6), `total_cost_usd`, `duration_ms`,
@@ -116,7 +118,9 @@ after parsing (`ClaudeInputTests`):
 
 - `processStarted` is the first event. `processExited` is the last one, then the streams finish.
 - stdout order is kept. The order of stdout and stderr lines relative to each other is not guaranteed.
-- `userMessage` is published before its write. A failed write adds `agentError(code: "host.stdinWriteFailed")`.
+- `userMessage` is published before its write. A failed write adds `hostNotice(code: "host.stdinWriteFailed")`.
+- A write that does not return within 10 s adds `hostNotice(code: "host.stdinWriteTimedOut")` once, and the session stops
+  itself with the stall policy. The write keeps its real outcome, so no line can arrive after the stop (B4).
 - `send`, `respond` and `interrupt` are queued and written one after another by one sender task. Calls made before
   `start()` wait until the session runs.
 - `stop(_:)` calls `start()` if the session was not started, so that the process is reaped and reported.
@@ -137,7 +141,8 @@ after parsing (`ClaudeInputTests`):
 
 Decisions and assumptions. Each is either decided or safe to build with the default shown.
 
-1. **Write and MultiEdit input shapes** (decided): Edit only. No recording exists for the others.
+1. **Write and MultiEdit input shapes** (decided): Edit only. Write's input is recorded (`file_path`, `content`). MultiEdit
+   is not offered by Claude 2.1.318, so its input shape stays unknown until a version offers it.
 2. **Other `control_request` subtypes** (hooks, MCP): none recorded. Default: `unknown`. Claude may wait for an answer. Needs a recording.
 3. **Interrupt while a request is pending or a tool runs**: only recorded during streamed text. Default: no special handling; the sweep in the permission flow covers it.
 4. **`rateLimit.resetsAt` unit** (seconds or milliseconds): the recordings redact it. Default: `nil`.

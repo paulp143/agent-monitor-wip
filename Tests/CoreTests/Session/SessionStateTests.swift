@@ -301,3 +301,22 @@ struct SessionStateTurnTests {
         #expect(state.status(ignoring: ["other"]) == .needsYou(.permission))
     }
 }
+
+@Suite("SessionState: duplicate request id")
+struct SessionStateDuplicateRequestTests {
+    @Test("a duplicate request id after the resolution needs the user")
+    func aDuplicateRequestNoticeAfterTheResolutionNeedsTheUser() {
+        let request = PermissionRequest(id: "p1", toolName: "Bash", toolCallId: "t-p1", input: ["command": .string("ls")])
+        let notice = AgentEvent.hostNotice(AgentError(
+            message: "Claude repeated a request id. The repeated request is not shown.",
+            code: HostNoticeCode.duplicateRequestId.rawValue))
+        let state = SessionState.reduce([
+            .processStarted(ProcessStart()),
+            .sessionInfo(SessionInfo(sessionId: "s1")),
+            .permissionRequest(request),
+            .requestResolved(RequestResolution(requestId: "p1", outcome: .allowed, decidedBy: .user)),
+            notice,
+        ])
+        #expect(state.status == .needsYou(.error))
+    }
+}

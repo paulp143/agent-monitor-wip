@@ -68,6 +68,10 @@ public actor SessionStore {
     private let modelSwitchTimeout: Duration
     /// How long an automatic allow may take before the request is returned to the user (D15).
     private let autoAllowTimeout: Duration
+    /// The path resolver of the rules. A real volume can hang, so it is only called off the actor (B3).
+    private let pathResolver: any RulePathResolver
+    /// How long one rule evaluation may take before the request asks the user (B3).
+    private let ruleEvaluationTimeout: Duration
     private let broadcast = Broadcast<SessionUpdate>()
     /// The newest rate limit event of any session (S8). Memory only.
     private var usage: UsageState?
@@ -91,6 +95,8 @@ public actor SessionStore {
         self.instructionsSource = instructionsSource
         self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = .seconds(5)
+        self.pathResolver = RealpathResolver()
+        self.ruleEvaluationTimeout = .seconds(2)
     }
 
     /// Internal seam for tests: `openLog` replaces `SessionLogWriter(url:)`. `logLimit` must be the limit that
@@ -100,7 +106,9 @@ public actor SessionStore {
          logLimit: Int = SessionLogWriter.defaultLimit, deleteWaitTimeout: Duration = .seconds(10),
          rules: RuleBook? = nil, autoAllowTimeout: Duration = .seconds(5),
          instructionsSource: (@Sendable (Project) -> SessionInstructions?)? = nil,
-         modelSwitchTimeout: Duration = .seconds(10)) {
+         modelSwitchTimeout: Duration = .seconds(10),
+         pathResolver: any RulePathResolver = RealpathResolver(),
+         ruleEvaluationTimeout: Duration = .seconds(2)) {
         self.directory = directory
         self.launcher = launcher
         self.redactor = redactor
@@ -112,6 +120,8 @@ public actor SessionStore {
         self.instructionsSource = instructionsSource
         self.modelSwitchTimeout = modelSwitchTimeout
         self.autoAllowTimeout = autoAllowTimeout
+        self.pathResolver = pathResolver
+        self.ruleEvaluationTimeout = ruleEvaluationTimeout
     }
 
     /// A stream of the updates from now on. Subscribe before `restore()` or `create(project:name:)`.
@@ -596,14 +606,22 @@ public actor SessionStore {
             record(redacted, in: entry)
             return
         }
-        let context = RuleContext(project: entry.metadata.project, agentKind: entry.metadata.agentKind, resolver: RealpathResolver())
-        guard case .allow(let rule) = ruleBook.evaluate(request, context: context) else {
+        let context = RuleContext(project: entry.metadata.project, agentKind: entry.metadata.agentKind, resolver: pathResolver)
+        // Off the actor (B3): the resolver can block on a hanging volume. The pipeline still awaits `ingest`, so the
+        // order of this session's events holds; `delete` waits for the pipeline, so `entry` stays this session's entry.
+        let verdict = await ruleBook.evaluate(request, context: context, within: ruleEvaluationTimeout)
+        switch verdict {
+        case .allow(let rule):
+            entry.autoResolving.insert(request.id)
             record(redacted, in: entry)
-            return
+            await answerAutomatically(request.id, rule: rule, id: id, entry: entry)
+        case .ask(.evaluationTimedOut):
+            record(redacted, in: entry)
+            publishWarning(AgentError(message: "The rule check took too long.",
+                                      code: HostNoticeCode.ruleEvaluationTimedOut.rawValue), entry)
+        case .ask:
+            record(redacted, in: entry)
         }
-        entry.autoResolving.insert(request.id)
-        record(redacted, in: entry)
-        await answerAutomatically(request.id, rule: rule, id: id, entry: entry)
     }
 
     /// Asks the process for the automatic allow. Success leaves the marker in place: the `requestResolved` that the
@@ -815,27 +833,5 @@ public actor SessionStore {
             return "The request is no longer pending."
         }
         return "Claude did not accept the command."
-    }
-}
-
-/// Resumes a continuation once, whichever of two tasks gets there first.
-private final class ResumeOnce<Value: Sendable>: Sendable {
-    private let continuation: Mutex<CheckedContinuation<Value, Never>?>
-
-    init(_ continuation: CheckedContinuation<Value, Never>) {
-        self.continuation = Mutex(continuation)
-    }
-
-    func resume(returning value: Value) {
-        continuation.withLock { pending in
-            pending?.resume(returning: value)
-            pending = nil
-        }
-    }
-}
-
-extension ResumeOnce where Value == Void {
-    func resume() {
-        resume(returning: ())
     }
 }

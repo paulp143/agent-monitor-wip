@@ -1456,4 +1456,114 @@ struct SessionStoreTests {
         #expect(latest?.status.limitType == "seven_day")
         _ = first
     }
+
+    // MARK: - Rule evaluation off the actor (B3)
+
+    /// A store whose rule book (data root) and project are side by side, with an injected path resolver and time limit.
+    private func makeSlowRuleFixture(resolver: any RulePathResolver, timeout: Duration) throws -> Fixture {
+        let base = try StorageTestSupport.makeScratchFolder()
+        let dataRoot = base.appending(path: "data", directoryHint: .isDirectory)
+        let folder = base.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dataRoot, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let project = Project(directory: folder)
+        try RuleFile.saveRules([autoRule("r1", "Read", "src/**", project)], in: dataRoot)
+        try RuleFile.confirmBlocklist(in: dataRoot, at: Date(timeIntervalSince1970: 1_796_379_330))
+        let directory = try SessionDirectory.open(root: dataRoot)
+        let launcher = FakeLauncher()
+        let store = SessionStore(
+            directory: directory,
+            launcher: launcher,
+            redactor: CredentialRedactor(environment: [:]),
+            now: { Date(timeIntervalSince1970: 1_796_379_330) },
+            openLog: { url throws(StorageError) in try SessionLogWriter(url: url) },
+            logLimit: SessionLogWriter.defaultLimit,
+            deleteWaitTimeout: .seconds(10),
+            rules: RuleBook(root: dataRoot),
+            autoAllowTimeout: .seconds(5),
+            pathResolver: resolver,
+            ruleEvaluationTimeout: timeout
+        )
+        return Fixture(
+            root: base, directory: directory, launcher: launcher, store: store,
+            updates: StreamCollector(store.updates()), project: project
+        )
+    }
+
+    private func readRequest(_ project: Project, id: String) -> AgentEvent {
+        .permissionRequest(PermissionRequest(id: id, toolName: "Read", toolCallId: "t-\(id)",
+                                             input: ["file_path": .string(project.path + "/src/a.swift")]))
+    }
+
+    @Test("a hanging path resolver does not block the store")
+    func aHangingPathResolverDoesNotBlockTheStore() async throws {
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        let fixture = try makeSlowRuleFixture(resolver: resolver, timeout: .seconds(10))
+        defer {
+            resolver.release()
+            StorageTestSupport.remove(fixture.root)
+        }
+        _ = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(readRequest(fixture.project, id: "p1"))
+        for _ in 0..<2000 where resolver.callCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(resolver.callCount == 1)
+
+        // The store answers while the resolver still hangs. A blocked store would hang this await, and the suite's
+        // time limit reports it. No wall-clock bound: it flaked on a loaded runner.
+        _ = await fixture.store.snapshots()
+    }
+
+    @Test("a rule evaluation that times out asks the user with a notice")
+    func aRuleEvaluationTimeoutAsksTheUserWithANotice() async throws {
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        let fixture = try makeSlowRuleFixture(resolver: resolver, timeout: .milliseconds(50))
+        defer {
+            resolver.release()
+            StorageTestSupport.remove(fixture.root)
+        }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(readRequest(fixture.project, id: "p1"))
+
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { entry in
+                if case .hostNotice(let error) = entry.record.event {
+                    return error.code == HostNoticeCode.ruleEvaluationTimedOut.rawValue
+                }
+                return false
+            }
+        }
+        try await waitForStatus(fixture, id, .needsYou(.permission))
+        #expect(fake.autoAllows.isEmpty)
+    }
+
+    @Test("a slow evaluation keeps the event order and still allows")
+    func aSlowEvaluationKeepsTheEventOrderAndStillAllows() async throws {
+        let resolver = BlockingPathResolver(answer: "src/a.swift")
+        let fixture = try makeSlowRuleFixture(resolver: resolver, timeout: .seconds(10))
+        defer {
+            resolver.release()
+            StorageTestSupport.remove(fixture.root)
+        }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(readRequest(fixture.project, id: "p1"))
+        fake.emit(.assistantText(AssistantText(text: "after")))
+        for _ in 0..<2000 where resolver.callCount == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        resolver.release()
+
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { $0.record.event.kind == "requestResolved" }
+        }
+        let kinds = records(fixture.updates.snapshot, of: id).map { $0.record.event.kind }
+        let requestIndex = try #require(kinds.firstIndex(of: "permissionRequest"))
+        let textIndex = try #require(kinds.firstIndex(of: "assistantText"))
+        #expect(requestIndex < textIndex)
+        #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
+    }
 }

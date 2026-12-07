@@ -8,7 +8,9 @@ public struct RuleGlob: Sendable, Hashable {
         /// zero or more components. The match is case-insensitive (APFS).
         case path
         /// A command line. `*` matches a run of characters from `RuleGlob.commandWildcardCharacters` only; `**` equals
-        /// `*`. The match is case-sensitive.
+        /// `*`. A `*` never consumes a character of a word that is a path escape (an absolute path, a `~` path, or a
+        /// word with `..`; see `CommandWords`). Literal pattern characters are not checked (B1). The match is
+        /// case-sensitive.
         case command
     }
 
@@ -48,7 +50,11 @@ public struct RuleGlob: Sendable, Hashable {
             return Self.matchComponents(patternParts[...], textParts[...])
         case .command:
             let tokens = Self.tokens(pattern)
-            return Self.matchCharacters(tokens[...], Array(text)[...], allowed: Self.commandWildcardCharacters.contains)
+            let characters = Array(text)
+            let escape = CommandWords.escapeMask(characters)
+            return Self.matchCharacters(tokens[...], characters[...]) { index in
+                Self.commandWildcardCharacters.contains(characters[index]) && !escape[index]
+            }
         }
     }
 
@@ -88,11 +94,12 @@ public struct RuleGlob: Sendable, Hashable {
         return matchComponents(pattern.dropFirst(), text.dropFirst())
     }
 
-    /// Matches tokens against characters. A wildcard consumes characters that `allowed` accepts.
+    /// Matches tokens against characters. A wildcard consumes the character at an index that `allowed` accepts. The
+    /// indices are those of the array the slice comes from.
     private static func matchCharacters(
         _ pattern: ArraySlice<Token>,
         _ text: ArraySlice<Character>,
-        allowed: (Character) -> Bool
+        allowed: (Int) -> Bool
     ) -> Bool {
         guard let first = pattern.first else { return text.isEmpty }
         switch first {
@@ -105,7 +112,7 @@ public struct RuleGlob: Sendable, Hashable {
                 if matchCharacters(pattern.dropFirst(), rest, allowed: allowed) {
                     return true
                 }
-                guard let next = rest.first, allowed(next) else { return false }
+                guard !rest.isEmpty, allowed(rest.startIndex) else { return false }
                 rest = rest.dropFirst()
             }
         }

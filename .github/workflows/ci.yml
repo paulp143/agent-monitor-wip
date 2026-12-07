@@ -88,9 +88,24 @@ jobs:
         timeout-minutes: 8
         run: CONFIGURATION=Release scripts/build.sh
 
+      - name: Start probe
+        run: |
+          sysctl hw.ncpu hw.activecpu hw.memsize kern.maxproc kern.maxprocperuid > .build-probe-sysctl.txt || true
+          ulimit -a >> .build-probe-sysctl.txt
+          cat .build-probe-sysctl.txt
+          mkdir -p .build/runs/probe
+          python3 -I scripts/ci-probe/sampler.py .build/runs/probe &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+
       - name: Test
         timeout-minutes: 8
         run: scripts/test.sh
+
+      - name: Stop probe
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid")" || true
+          mv .build-probe-sysctl.txt .build/runs/probe/ || true
 
       - name: Upload logs and test results
         if: failure()
@@ -101,3 +116,13 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload probe
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .build/runs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

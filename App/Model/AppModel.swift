@@ -46,6 +46,12 @@ final class AppModel {
     private(set) var skippedOnRestore = 0
     /// The newest rate limit of any session, memory only (S8). nil until the first event of this run.
     private(set) var usage: UsageState?
+    /// The settings file as last read (S1).
+    private(set) var claudeSetting: AppSettingsFile.LoadResult = .missing
+    /// The result of the last search for claude, shown in the settings (S1).
+    private(set) var claudeLocation: ClaudeLocationState = .unknown
+    /// The Debug launch argument --claude-path; it wins over the setting.
+    let claudePathArgument: String?
 
     /// The auto rules and the blocklist state (S7). `blocklistState` and `rulesState` are copies for the views.
     private(set) var blocklistState: RuleFile.BlocklistState = .unconfirmed
@@ -58,6 +64,7 @@ final class AppModel {
     @ObservationIgnored private var controlServer: ControlServer?
     @ObservationIgnored private let rules: RuleBook?
     @ObservationIgnored private let dataRoot: URL
+    @ObservationIgnored private let locator: ExecutableLocator
     @ObservationIgnored private var started = false
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored private var trigger = NotificationTrigger()
@@ -65,16 +72,22 @@ final class AppModel {
     init(environment: AppEnvironment) {
         let base = ProcessInfo.processInfo.environment
         let ruleBook = RuleBook(root: environment.dataRoot)
+        let locator = ExecutableLocator.standard()
+        let dataRoot = environment.dataRoot
+        let argument = environment.claudePath
         self.rules = ruleBook
-        self.dataRoot = environment.dataRoot
+        self.dataRoot = dataRoot
+        self.locator = locator
+        self.claudePathArgument = argument
         do {
-            let directory = try SessionDirectory.open(root: environment.dataRoot)
+            let directory = try SessionDirectory.open(root: dataRoot)
             self.directory = directory
+            // The path is read at every launch, so a change in the settings applies to the next session (S1).
             let launcher = ClaudeLauncher(
-                locator: .standard(),
+                locator: locator,
                 baseEnvironment: base,
                 account: UserAccount.current(),
-                configuredPath: environment.claudePath
+                configuredPathProvider: { AppSettingsFile.claudePath(root: dataRoot, launchArgument: argument) }
             )
             self.store = SessionStore(
                 directory: directory, launcher: launcher, redactor: CredentialRedactor(environment: base),
@@ -88,6 +101,52 @@ final class AppModel {
             self.store = nil
             self.storageError = Self.storageMessage(for: error)
         }
+    }
+
+    /// Reads the setting and searches claude again, for the settings tab.
+    func refreshClaudeLocation() {
+        claudeSetting = AppSettingsFile.load(root: dataRoot)
+        claudeLocation = .searching
+        let path = AppSettingsFile.claudePath(root: dataRoot, launchArgument: claudePathArgument)
+        let locator = self.locator
+        Task {
+            do throws(ExecutableLocatorError) {
+                claudeLocation = .found(try await locator.locate("claude", configuredPath: path))
+            } catch {
+                claudeLocation = .failed(error)
+            }
+        }
+    }
+
+    /// Saves a path typed in the settings. Returns the German error text, or nil when it was saved.
+    func setClaudePath(_ raw: String) -> String? {
+        switch ExecutableLocator.validateConfiguredPath(raw) {
+        case .failure(.empty):
+            return resetClaudePath()
+        case .failure(.notAbsolute):
+            return "Der Pfad muss mit / beginnen."
+        case .failure(.notExecutable):
+            return "Unter diesem Pfad liegt keine ausführbare Datei."
+        case .success(let path):
+            do {
+                try AppSettingsFile.save(AppSettings(claudePath: path), root: dataRoot)
+            } catch {
+                return "Die Einstellung konnte nicht gespeichert werden."
+            }
+            refreshClaudeLocation()
+            return nil
+        }
+    }
+
+    /// Back to the automatic search. Returns the German error text, or nil.
+    func resetClaudePath() -> String? {
+        do {
+            try AppSettingsFile.save(AppSettings(), root: dataRoot)
+        } catch {
+            return "Die Einstellung konnte nicht gespeichert werden."
+        }
+        refreshClaudeLocation()
+        return nil
     }
 
     /// Subscribes to the updates, then restores the sessions of earlier runs. No process starts.

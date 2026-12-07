@@ -27,6 +27,13 @@ LOG="$RUN_DIR/test.log"
 RESULT="$RUN_DIR/TestResults.xcresult"
 
 status=0
+if [[ -n "${CI:-}" ]]; then
+    # TEMPORARY CI probe (not for merge): scheduling jitter and CPU consumers next to the test run.
+    mkdir -p "$RUN_DIR/probe"
+    { sysctl hw.ncpu hw.activecpu hw.memsize; ulimit -a; } 2>&1 | sed 's/^/PROBE env /'
+    python3 -I "$ROOT/scripts/ci-probe/sampler.py" "$RUN_DIR/probe" &
+    PROBE_PID=$!
+fi
 amw_with_xcode_lock "$ROOT" "$RUN_DIR" xcodebuild \
     -project "$ROOT/AgentMonitorWhip.xcodeproj" \
     -scheme AgentMonitorWhip \
@@ -36,6 +43,11 @@ amw_with_xcode_lock "$ROOT" "$RUN_DIR" xcodebuild \
     -resultBundlePath "$RESULT" \
     "$@" \
     test 3>&2 >"$LOG" 2>&1 || status=$?
+
+if [[ -n "${PROBE_PID:-}" ]]; then
+    kill "$PROBE_PID" 2>/dev/null || true
+    python3 -I "$ROOT/scripts/ci-probe/summary.py" "$RUN_DIR/probe/sampler.jsonl" >&2 || true
+fi
 
 if amw_lock_missed "$RUN_DIR"; then
     echo "TEST FAILED: xcodebuild lock $ROOT/.build/xcodebuild.lock not free (exit $status)" >&2

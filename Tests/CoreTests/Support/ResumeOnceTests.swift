@@ -1,3 +1,5 @@
+import Dispatch
+import Synchronization
 import Testing
 @testable import AgentMonitorCore
 
@@ -14,20 +16,19 @@ import Testing
 
     @Test("concurrent resumes: exactly one caller wins, and the continuation gets its value")
     func concurrentResumesResumeExactlyOnce() async {
+        // The calls finish before the continuation returns (concurrentPerform blocks), so the flags are complete
+        // when the await returns and the assertions below cannot run after the test has ended.
+        let flags = Mutex<[Bool]>([])
         let value: Int = await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
-            Task {
-                let flags = await withTaskGroup(of: Bool.self) { group -> [Bool] in
-                    for index in 0..<20 {
-                        group.addTask { once.resume(returning: index) }
-                    }
-                    var collected: [Bool] = []
-                    for await flag in group { collected.append(flag) }
-                    return collected
-                }
-                #expect(flags.filter { $0 }.count == 1)
+            DispatchQueue.concurrentPerform(iterations: 20) { index in
+                let won = once.resume(returning: index)
+                flags.withLock { $0.append(won) }
             }
         }
+        let collected = flags.withLock { $0 }
+        #expect(collected.count == 20)
+        #expect(collected.filter { $0 }.count == 1)
         #expect((0..<20).contains(value))
     }
 }

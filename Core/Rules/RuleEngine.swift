@@ -25,6 +25,10 @@ public enum AskReason: Sendable, Hashable {
     case unshapedRequest
     /// No rule matches, or the tool has no rule shape.
     case noRule
+    /// The request names the rule storage root or a rule file (B2).
+    case ruleStorage
+    /// The evaluation did not finish in time (B3).
+    case evaluationTimedOut
 }
 
 public enum RuleVerdict: Sendable, Hashable {
@@ -44,7 +48,8 @@ public enum RuleEngine {
         _ request: PermissionRequest,
         context: RuleContext,
         rules: [AutoRule],
-        blocklist: Blocklist?
+        blocklist: Blocklist?,
+        storageGuard: RuleStorageGuard? = nil
     ) -> RuleVerdict {
         // 1. Only permission requests; questions always ask.
         guard request.toolName != "AskUserQuestion" else { return .ask(.notPermission) }
@@ -57,6 +62,15 @@ public enum RuleEngine {
         // 3. The blocklist wins over every rule.
         if let entry = blocklist.match(request, relativePath: relativePath) {
             return .ask(.blocklisted(entry))
+        }
+        // 3a. The rule storage always asks, even with an exact rule (B2). nil only in tests that do not concern B2.
+        if let storageGuard {
+            let subject: String? = request.toolName == "Bash"
+                ? request.input["command"]?.stringValue
+                : (fileTools.contains(request.toolName) ? request.input["file_path"]?.stringValue : nil)
+            if let subject, storageGuard.names(subject) {
+                return .ask(.ruleStorage)
+            }
         }
 
         // 4. Shape guards. The raw command is checked for compound syntax before it is trimmed for matching.

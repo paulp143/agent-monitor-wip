@@ -103,4 +103,48 @@ import Testing
                                           context: context(project), rules: rules, blocklist: .draft)
         #expect(isAsk(verdict))
     }
+
+    // MARK: - Storage guard and sensitive names (B1, B2)
+
+    @Test func aCommandNamingTheStorageRootAsksEvenWithAnExactRule() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let storage = base.appending(path: "data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let guardian = RuleStorageGuard(storageRoot: storage, home: base.path(percentEncoded: false))
+        let rules = [rule("r1", "Bash", "cp a.txt rules.json", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(bash("cp a.txt rules.json"), context: context(project), rules: rules,
+                                          blocklist: .draft, storageGuard: guardian)
+        #expect(verdict == .ask(.ruleStorage))
+    }
+
+    @Test func anEditOfARuleFileInsideTheProjectAsks() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let storage = URL(filePath: project.path + "/data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let guardian = RuleStorageGuard(storageRoot: storage, home: base.path(percentEncoded: false))
+        let rules = [rule("r1", "Edit", "**", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(file("Edit", project.path + "/data/rules.json"), context: context(project),
+                                          rules: rules, blocklist: .draft, storageGuard: guardian)
+        #expect(verdict == .ask(.ruleStorage))
+    }
+
+    @Test func aSensitiveBashWordAsksInsideTheProject() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let rules = [rule("r1", "Bash", "cat *", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(bash("cat .env"), context: context(project), rules: rules, blocklist: .draft)
+        #expect(verdict == .ask(.blocklisted(BlocklistEntry(toolName: "Read", pattern: "**/.env*"))))
+    }
+
+    @Test func aWildcardRuleDoesNotAllowReadingOutsideTheProject() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let rules = [rule("r1", "Bash", "cat *", scope: .project(project))]
+        #expect(RuleEngine.evaluate(bash("cat /etc/hosts"), context: context(project), rules: rules, blocklist: .draft)
+            == .ask(.noRule))
+        #expect(RuleEngine.evaluate(bash("cat ../x"), context: context(project), rules: rules, blocklist: .draft)
+            == .ask(.noRule))
+    }
 }

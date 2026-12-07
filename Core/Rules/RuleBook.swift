@@ -10,7 +10,8 @@ public enum RuleBookError: Error, Sendable, Hashable {
 }
 
 /// The rules and the blocklist of the app, read from the storage root and kept in memory (S7). `evaluate` is
-/// synchronous and runs no I/O apart from the path resolver, so the session store can call it in its pipeline.
+/// synchronous and runs no I/O apart from the path resolver. The async `evaluate(_:context:within:)` runs the same
+/// evaluation on a serial queue with a time limit, so the session store does not block on a hanging volume (B3).
 public final class RuleBook: Sendable {
     private struct Snapshot: Sendable {
         var rules: RuleFile.RulesState
@@ -22,6 +23,8 @@ public final class RuleBook: Sendable {
     private let snapshot: Mutex<Snapshot>
     /// Requests that name the storage root or a rule file always ask (B2).
     private let storageGuard: RuleStorageGuard
+    /// Serial: evaluations of one book run one after another, so a hanging volume cannot start more threads (B3).
+    private let evaluationQueue = DispatchQueue(label: "agent-monitor-whip.rules.evaluate", qos: .userInitiated)
 
     /// Loads both files. A missing or unreadable file gives no rules, or an unconfirmed blocklist (fail closed).
     public init(root: URL, home: String = NSHomeDirectory()) {
@@ -67,6 +70,23 @@ public final class RuleBook: Sendable {
         }
         return RuleEngine.evaluate(request, context: context, rules: rules, blocklist: blocklist,
                                    storageGuard: storageGuard)
+    }
+
+    /// Evaluates on the rule book's serial queue, off the caller's actor (B3). After `timeout` the verdict is
+    /// `.ask(.evaluationTimedOut)`. The evaluation is not cancelled: its late result is dropped. A hanging volume makes
+    /// later evaluations queue and time out too, and they ask; they never allow.
+    public func evaluate(_ request: PermissionRequest, context: RuleContext, within timeout: Duration) async -> RuleVerdict {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(returning: .ask(.evaluationTimedOut))
+            }
+            evaluationQueue.async {
+                once.resume(returning: self.evaluate(request, context: context))
+                timer.cancel()
+            }
+        }
     }
 
     /// Saves a rule and makes it active. Refused if the rule is invalid, or if the rules file exists but cannot be read.

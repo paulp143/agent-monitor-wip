@@ -53,6 +53,12 @@ Decided by the user for the open points of #19 and #20:
 
 Changes to D7 are in `auto-rules.md`. No blocklist draft version change.
 
+## D6/Q8 amendment (2026-12-07, S1)
+
+The claude path may be set in the settings in Release builds too (S1). It is stored in `app-settings.json` in the data
+root (0600, covered by the rule storage guard) and validated as an absolute executable file. Its trust level equals
+`~/.zprofile`, which the login-shell lookup already reads. `--claude-path` stays Debug only and wins over the setting.
+
 ## D8: Technical framework
 - From macOS 26, Swift/SwiftUI.
 - Xcode project with three targets: App, Core framework, tests. Built via `xcodebuild`.

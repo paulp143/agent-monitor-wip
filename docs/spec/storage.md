@@ -25,6 +25,8 @@ quit and on a crash. Binding decisions: D5 (quit and restore), D6 (storage), D10
 - `<root>/project-trust.json` (S8, D16) maps each canonical project path to the approved digest. It holds digests, never
   the content. A missing file is an empty trust; an unreadable or corrupt file counts as not approved, so the user is
   asked again. Written atomically, mode 0600.
+- `<root>/app-settings.json` (S1) holds the app settings: `{"formatVersion": 1, "claudePath": "/…"}`. Same file rules as
+  `project-trust.json`. A damaged file means automatic search; saving replaces it. The storage guard (B2) covers it.
 
 ## File rules
 

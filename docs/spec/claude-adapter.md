@@ -137,6 +137,13 @@ after parsing (`ClaudeInputTests`):
 - A stored value this version does not know starts without `--model`, and `host.unknownModel` is published once per
   store instance (not logged). The `model` in `system/init` is informational only.
 
+## Claude path (S1)
+
+- The launcher reads the claude path on every launch: the Debug argument `--claude-path` wins, then `app-settings.json`,
+  then the search (`ExecutableLocator`). A change in the settings applies to the next session, without a restart.
+- A path typed in the settings is trimmed and must be an absolute, executable regular file (`validateConfiguredPath`).
+  Symlinks are not resolved, so CLI updates take effect.
+
 ## Open points
 
 Decisions and assumptions. Each is either decided or safe to build with the default shown.

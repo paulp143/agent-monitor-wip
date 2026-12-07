@@ -132,8 +132,11 @@ after parsing (`ClaudeInputTests`):
   CLI aliases, not pinned model ids. No free text reaches the argv (D13).
 - With a model, the argv is the S5 argv with `--model <alias>` inserted before `--resume` or `--session-id`. Without a
   model the argv is unchanged.
-- The model is passed on every launch, including `--resume`, so a resumed session keeps its model. Whether `claude
-  --resume` without `--model` would keep the original model is not verified (S6 OPEN-5); passing it is correct either way.
+- The model is passed on every launch, including `--resume`, so a resumed session keeps its model. Verified (S6 OPEN-5,
+  2026-12-07): `claude --resume <id>` without `--model` does not keep the model of the session. A session started with
+  `--model sonnet` resumed without `--model` answered with `claude-haiku-5-5`, the CLI default. So the model must be
+  passed on every launch, as the app does. CLI version: not recorded in this run (`claude --version` is missing;
+  add it when known).
 - A stored value this version does not know starts without `--model`, and `host.unknownModel` is published once per
   store instance (not logged). The `model` in `system/init` is informational only.
 

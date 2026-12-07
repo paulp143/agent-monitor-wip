@@ -661,5 +661,80 @@
     "expect_error_result": false,
     "resume_of": null,
     "interrupt_after_first": "stream_event"
+  },
+  "file_write": {
+    "providers": [
+      "claude"
+    ],
+    "prompts": [
+      "Use the Write tool to create the file notes.txt with the content: hello"
+    ],
+    "seed": {},
+    "claude_args": [
+      "--permission-mode",
+      "manual"
+    ],
+    "agy_args": [],
+    "policy": "allow",
+    "allow_tools": [
+      "Write"
+    ],
+    "allow_command": null,
+    "acp_allow_kinds": [],
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": [
+        "system/init",
+        "control_request/can_use_tool",
+        "result"
+      ],
+      "agy-stream": [],
+      "agy-acp": []
+    },
+    "expect_early": false,
+    "expect_error_result": false,
+    "resume_of": null,
+    "interrupt_after_first": null
+  },
+  "file_multiedit": {
+    "providers": [
+      "claude"
+    ],
+    "prompts": [
+      "Use the MultiEdit tool to change \"one\" to \"1\" and \"two\" to \"2\" in numbers.txt."
+    ],
+    "seed": {
+      "numbers.txt": "one\ntwo\n"
+    },
+    "claude_args": [
+      "--permission-mode",
+      "manual"
+    ],
+    "agy_args": [],
+    "policy": "allow",
+    "allow_tools": [
+      "MultiEdit",
+      "Read"
+    ],
+    "allow_command": null,
+    "acp_allow_kinds": [],
+    "answer_label": null,
+    "kill_after_first_tool_s": null,
+    "raw_input_lines": [],
+    "expect": {
+      "claude": [
+        "system/init",
+        "control_request/can_use_tool",
+        "result"
+      ],
+      "agy-stream": [],
+      "agy-acp": []
+    },
+    "expect_early": false,
+    "expect_error_result": false,
+    "resume_of": null,
+    "interrupt_after_first": null
   }
 }

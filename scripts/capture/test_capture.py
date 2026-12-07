@@ -977,6 +977,16 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(scn["acp_allow_kinds"], [], name)
                 self.assertIsNone(scn["allow_command"], name)
 
+    def test_file_tool_scenarios_exist(self):
+        # B7: the path field of Write and MultiEdit permission requests, recorded with Claude only (costs quota).
+        for name in ("file_write", "file_multiedit"):
+            self.assertIn(name, self.scns, name)
+            scn = self.scns[name]
+            self.assertEqual(scn["providers"], ["claude"], name)
+            args = scn["claude_args"]
+            self.assertIn("--permission-mode", args, name)
+            self.assertEqual(args[args.index("--permission-mode") + 1], "manual", name)
+
     def test_resume_reuses_sandbox(self):
         _track(f"selftest_resume_{TAG}")
         path = capture.prepare_sandbox(f"selftest_resume_{TAG}", {})

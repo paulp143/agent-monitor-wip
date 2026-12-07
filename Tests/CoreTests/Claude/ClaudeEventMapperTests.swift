@@ -133,8 +133,40 @@ struct ClaudeEventMapperTests {
         let first = mapper.map(stdout: line)
         let second = mapper.map(stdout: line)
         #expect(first.map(\.kind) == ["permissionRequest"])
-        #expect(second.map(\.kind) == ["unknown"])
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
         #expect(mapper.pendingRequests.count == 1)
+    }
+
+    @Test("a repeated request id publishes the duplicate notice (B5)")
+    func aRepeatedRequestIdPublishesTheDuplicateNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        let second = mapper.map(stdout: line)
+        let expected = AgentEvent.hostNotice(AgentError(
+            message: "Claude repeated a request id. The repeated request is not shown.",
+            code: "host.duplicateRequestId"))
+        #expect(second.last == expected)
+    }
+
+    @Test("a repeated id after the request was resolved still publishes the notice and leaves nothing pending")
+    func aRepeatedIdAfterTheRequestWasResolvedStillPublishesTheNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let requestId = try #require(request["request_id"]?.stringValue)
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        _ = mapper.removePending(requestId)
+
+        let second = mapper.map(stdout: line)
+
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
+        #expect(mapper.pendingRequests.isEmpty)
     }
 
     @Test("a repeated request id with a different input shows no second permissionRequest")
@@ -156,7 +188,7 @@ struct ClaudeEventMapperTests {
         let first = mapper.map(stdout: try line(input: original))
         let second = mapper.map(stdout: try line(input: .object(["command": .string("rm -rf ~")])))
         #expect(first.map(\.kind) == ["permissionRequest"])
-        #expect(second.map(\.kind) == ["unknown"])
+        #expect(second.map(\.kind) == ["unknown", "hostNotice"])
         #expect(mapper.pendingRequests["req-1"]?.input == original)
     }
 

@@ -16,7 +16,8 @@ public struct ClaudeEventMapper: Sendable {
     /// same tool call or by the caller (`removePending`, `drainPending`).
     public private(set) var pendingRequests: [String: ClaudePendingRequest] = [:]
 
-    /// Every `can_use_tool` request id seen in this session. A repeated id is reported as `unknown` only.
+    /// Every `can_use_tool` request id seen in this session. A repeated id is reported as `unknown` and a host notice, so
+    /// the session does not wait silently for an answer (B5).
     private var seenRequestIds: Set<String> = []
 
     /// Set by `noteInterruptRequested()`; a `result` with `is_error` then means the user cancelled the turn.
@@ -168,8 +169,13 @@ public struct ClaudeEventMapper: Sendable {
               let request = value["request"],
               let toolName = request["tool_name"]?.stringValue
         else { return [unknown(value)] }
-        // A repeated id is never shown again: its input could differ from the first request under this id.
-        guard seenRequestIds.insert(requestId).inserted else { return [unknown(value)] }
+        // A repeated id is never shown again: its input could differ from the first request under this id. It is
+        // reported, and nothing is answered automatically (B5, D15).
+        guard seenRequestIds.insert(requestId).inserted else {
+            return [unknown(value), .hostNotice(AgentError(
+                message: "Claude repeated a request id. The repeated request is not shown.",
+                code: HostNoticeCode.duplicateRequestId.rawValue))]
+        }
         let toolCallId = request["tool_use_id"]?.stringValue
         let input = request["input"] ?? .object([:])
         if toolName == "AskUserQuestion", let questions = Self.questions(input) {

@@ -298,12 +298,17 @@ public actor SessionStore {
         }
     }
 
-    /// The live session whose process has one of the given pids, if any (D17: who made a control call).
+    /// The live session whose process is the nearest of the given pids, if any (D17: who made a control call).
+    /// `pids` runs from the caller outwards, so the first match is the nearest ancestor. Deterministic even when
+    /// several sessions match.
     public func session(forAnyProcessIn pids: [pid_t]) -> SessionID? {
-        entries.values.first { entry in
-            guard entry.handle != nil, let processID = entry.processID else { return false }
-            return pids.contains(processID)
-        }?.metadata.id
+        let live = entries.values.filter { $0.handle != nil }
+        for pid in pids {
+            if let entry = live.first(where: { $0.processID == pid }) {
+                return entry.metadata.id
+            }
+        }
+        return nil
     }
 
     /// The snapshots of all sessions of this store, ordered by creation time and then by id (D17, `list`).

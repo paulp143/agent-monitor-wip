@@ -150,10 +150,14 @@ public enum ControlRecordFilter {
         "requestResolved", "turnEnded", "agentError", "hostNotice", "launchFailed", "processExited", "modelChanged",
     ]
 
-    /// Filters by kind (unless `includeAll`), then keeps the last `tail` records. Assistant text is always kept by
-    /// the default filter, so a reader never loses what the agent wrote.
+    /// Filters by kind (unless `includeAll`), then keeps the last `tail` records. The last assistant text is always
+    /// kept, even when it falls outside the tail, so a reader never loses the answer of the agent (spec: `tail 1`).
     public static func apply(_ records: [AgentEventRecord], tail: Int, includeAll: Bool) -> [AgentEventRecord] {
         let filtered = includeAll ? records : records.filter { defaultKinds.contains($0.event.kind) }
-        return Array(filtered.suffix(max(tail, 0)))
+        let windowStart = max(filtered.count - max(tail, 0), 0)
+        let answerIndex = includeAll ? nil : filtered.lastIndex(where: { $0.event.kind == "assistantText" })
+        return filtered.indices.filter { index in
+            index >= windowStart || index == answerIndex
+        }.map { filtered[$0] }
     }
 }

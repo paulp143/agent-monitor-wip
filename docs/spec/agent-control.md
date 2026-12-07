@@ -29,7 +29,8 @@ The CLI surface is in [cli-interfaces.md](cli-interfaces.md). Source: `Core/Cont
 | Read the request | 2 s (short, so idle connections cannot hold the slots) |
 | Handler | 30 s; after that the reply is `timeout`, and the handler may still finish. **After a `timeout` on `start`, call `list` before you retry: the session may already exist** |
 | Write the reply | 10 s |
-| Starts | 5 per 60 s; refused starts do not count |
+| Starts | 5 per 60 s; a start that is refused or fails before `create` does not count |
+| Messages | 30 per 60 s; a message that is refused or fails does not count |
 
 ## Wire protocol
 
@@ -86,8 +87,11 @@ The socket only carries the request. Everything that decides what a request may 
 - **start:** the same create path as the UI (R4). The project path must be an existing absolute folder, canonical (D10),
   outside the protected folders and outside the data root (R12). Project instructions are used only if the project's
   digest is already trusted (`notTrusted` otherwise). Trust is read, never written (R2).
-- **send:** the text is sent unchanged, with no skill expansion (R8). A message is refused with `sessionBusy` while a
-  request is pending or a turn runs (R14). A stopped session is resumed, and the log gets the notice „Die Session war
+- **send:** the text is sent with no skill expansion (R8), labelled as a control message: the agent receives
+  `[Message from Sylvr session "<name>" via Sylvr ctl, not from the user]` (or `[Message via Sylvr ctl, …]` for a call
+  from outside Sylvr) above the text. A label is a hint to the model, not a guarantee. Because of the label, a text that
+  starts with `/` is no slash command. A message is refused with `sessionBusy` while a request is pending or a turn runs
+  (R14). A stopped session is resumed, and the log gets the notice „Die Session war
   gestoppt und wurde über die CLI fortgesetzt.“ before the message. A session cannot send to itself (R11).
 
 ## Rules
@@ -101,7 +105,7 @@ The socket only carries the request. Everything that decides what a request may 
 | R5 | Auto rules apply to CLI turns as to any turn (Q5 = B) | the normal `SessionStore.ingest` path. There are no session-scoped rules, so a rule can grant nothing beyond the caller's project (R16) | `controlTurnFollowsRules` |
 | R6 | CLI-started sessions follow the same rules | same create path and R5; the metadata `control` is only a label | `createStoresOrigin` |
 | R7 | The origin is visible | `userMessage.control`, the metadata `control`, the CLI badge, the origin label in the chat | `ControlOriginCodingTests`; `TranscriptTests`: "a control message keeps its origin" |
-| R8 | No skill expansion through the channel | the service sends `skill: nil` | `slashTextUnchanged` |
+| R8 | No skill expansion through the channel | the service sends `skill: nil` and labels the text | `slashTextNotExpanded` |
 | R9 | Local only | `AF_UNIX`, peer uid, 0700 root, 0600 socket, client owner check; `check-control.sh` forbids TCP APIs in `Core/Control` and `App/` | `ControlServerTests`: "the socket file is 0600 in a 0700 root"; `ControlSocketTests`: "a foreign uid is not admitted"; `check-control.test.sh` |
 | R10 | Limits | protocol constants, server limits, the start window | `oversizedRequestRefused`, `silentClientClosed`, `ninthConnectionBusy`, `slowHandlerTimeout`, `sixthStartRateLimited`, `textTooLongRefused` |
 | R11 | A session cannot send to itself | the caller is the session found in the peer's process tree (best effort) | `sessionCannotSendToItself`, `sendFromSiblingCarriesCaller` |
@@ -127,6 +131,12 @@ The socket only carries the request. Everything that decides what a request may 
   (R16), and the blocklist still applies.
 - **A late delivery.** A `send` that passed the 30 s handler timeout may still be delivered; the reply then says
   `timeout`.
+- **Caller identity is cooperative (accepted for v1).** The process tree is read when the connection is accepted, so a
+  client that exits early still counts as a hosted caller. A client that leaves the tree is an outside caller (see
+  R16). A stronger identity needs a per-session token that is not inherited by child processes. It is not built.
+- **No idempotency for `start` (accepted for v1, for later).** A `start` that times out may still create a session.
+  The rule is: call `list` before you retry. A request id with idempotent replies would remove this, but it is not
+  built.
 - **Foreign uids** cannot be produced in tests as the same user. Those branches are tested through the pure functions
   (`ControlAccess.admits`, `ControlSocket.checkSocketFile`).
 - **`read` is not rate limited.** One call reads up to 16 MiB. Polling is expensive, not dangerous.

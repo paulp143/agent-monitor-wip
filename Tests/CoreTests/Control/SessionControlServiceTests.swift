@@ -49,7 +49,7 @@ struct SessionControlServiceTests {
     /// A second service on the same store, with its own home, instructions, trust and start budget.
     private func makeService(_ fixture: Fixture, home: String = "/Users/tester",
                              instructions: SessionInstructions? = nil, trusted: Bool = false,
-                             startsPerMinute: Int = 5,
+                             startsPerMinute: Int = 5, sendsPerMinute: Int = 30,
                              now: @escaping @Sendable () -> Date = { Date() }) -> SessionControlService {
         SessionControlService(
             store: fixture.store, dataRoot: fixture.dataRoot,
@@ -58,7 +58,8 @@ struct SessionControlServiceTests {
             home: home,
             now: now,
             ancestry: { [$0] },
-            startsPerMinute: startsPerMinute
+            startsPerMinute: startsPerMinute,
+            sendsPerMinute: sendsPerMinute
         )
     }
 
@@ -78,8 +79,10 @@ struct SessionControlServiceTests {
         return Project(directory: url)
     }
 
-    /// A peer of this test process with the given pid, as the socket would report it.
-    private func peer(pid: pid_t? = nil) -> ControlPeer {
+    /// A peer of this test process with the given pid, as the socket would report it. The default is this process: a
+    /// caller with a known pid that is no session's process is an outside caller. A nil pid is an unidentified caller,
+    /// which reaches nothing (see `unidentifiedCallerReachesNothing`).
+    private func peer(pid: pid_t? = getpid()) -> ControlPeer {
         ControlPeer(uid: getuid(), pid: pid)
     }
 
@@ -240,9 +243,10 @@ struct SessionControlServiceTests {
         let response = await fixture.service.handle(
             .start(ControlStart(project: project.path)), from: peer())
 
-        #expect(started(response) != nil)
+        // #require, not #expect: an index into a short array would trap and take the whole test process with it.
+        try #require(started(response) != nil, "start gave \(response)")
         let requests = fixture.launcher.requests
-        #expect(requests.count == 2)
+        try #require(requests.count == 2, "launches recorded: \(requests.count), start gave \(response)")
         #expect(requests[1].project == requests[0].project)
         #expect(requests[1].model == requests[0].model)
         #expect(requests[1].appendSystemPromptFile == requests[0].appendSystemPromptFile)
@@ -352,6 +356,120 @@ struct SessionControlServiceTests {
         #expect(failureCode(responses[5]) == .rateLimited)
     }
 
+    @Test("ten starts that arrive together: exactly five are accepted")
+    func concurrentStartsShareTheBudget() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = fixture.service
+        let path = project.path
+        let caller = peer()
+
+        let responses = await withTaskGroup(of: ControlResponse.self) { group in
+            for _ in 0..<10 {
+                group.addTask { await service.handle(.start(ControlStart(project: path)), from: caller) }
+            }
+            var collected: [ControlResponse] = []
+            for await response in group { collected.append(response) }
+            return collected
+        }
+
+        #expect(responses.filter { started($0) != nil }.count == 5)
+        #expect(responses.filter { failureCode($0) == .rateLimited }.count == 5)
+    }
+
+    @Test("a start that fails before it creates anything gives its slot back")
+    func failedStartGivesBackItsSlot() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, startsPerMinute: 1)
+        // The session log cannot be created while the sessions folder is read-only, so the create fails.
+        let folder = fixture.directory.logURL(for: SessionID()).deletingLastPathComponent().path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        let failed = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+        #expect(failureCode(failed) == .storage, "start gave \(failed)")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        let retried = await service.handle(.start(ControlStart(project: project.path)), from: peer())
+        #expect(started(retried) != nil, "the retry was refused: \(retried)")
+    }
+
+    @Test("a name of 120 characters is accepted and 121 is refused")
+    func nameLengthBoundary() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, startsPerMinute: 100)
+
+        let atLimit = await service.handle(
+            .start(ControlStart(project: project.path, name: String(repeating: "a", count: 120))), from: peer())
+        let overLimit = await service.handle(
+            .start(ControlStart(project: project.path, name: String(repeating: "a", count: 121))), from: peer())
+
+        #expect(started(atLimit) != nil, "120 characters gave \(atLimit)")
+        #expect(failureCode(overLimit) == .invalidName)
+    }
+
+    @Test("a name of 120 characters that is over 480 bytes with combining marks is refused")
+    func nameByteCapCountsScalars() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, startsPerMinute: 100)
+        // Each cluster is one "a" with ten combining accents: 120 characters, 1210 scalars, far over the byte cap.
+        let heavy = String(repeating: "a" + String(repeating: "\u{0301}", count: 10), count: 120)
+
+        let response = await service.handle(.start(ControlStart(project: project.path, name: heavy)), from: peer())
+
+        #expect(failureCode(response) == .invalidName)
+    }
+
+    @Test("a name of 120 two-byte characters is under the byte cap and accepted")
+    func nameWithinByteCapAccepted() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, startsPerMinute: 100)
+
+        let response = await service.handle(
+            .start(ControlStart(project: project.path, name: String(repeating: "é", count: 120))), from: peer())
+
+        #expect(started(response) != nil, "120 two-byte characters gave \(response)")
+    }
+
+    @Test("messages are limited per minute and a refused one gives no slot")
+    func sendRateLimited() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "app")
+        let service = makeService(fixture, sendsPerMinute: 2)
+        // One message per session: a second message to the same session would be busy, not rate limited.
+        var ids: [SessionID] = []
+        for _ in 0..<3 {
+            ids.append(try await fixture.store.create(project: project, name: nil))
+        }
+
+        var responses: [ControlResponse] = []
+        for id in ids {
+            responses.append(await service.handle(.send(ControlSend(session: id, text: "hi")), from: peer()))
+        }
+
+        #expect(sent(responses[0]) != nil && sent(responses[1]) != nil)
+        #expect(failureCode(responses[2]) == .rateLimited)
+    }
+
+    @Test("a hosted caller whose own project is unknown reaches no project")
+    func callerWithoutProjectReachesNothing() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let caller = SessionControlService.Caller(session: SessionID(), project: nil)
+
+        #expect(!fixture.service.mayAccess(project: "/any/project", from: caller))
+    }
+
     @Test("a name with a line break is invalidName")
     func nameWithLineBreakRefused() async throws {
         let fixture = try makeFixture()
@@ -451,7 +569,7 @@ struct SessionControlServiceTests {
     }
 
     @Test("a slash text is sent unchanged without a skill")
-    func slashTextUnchanged() async throws {
+    func slashTextNotExpanded() async throws {
         let fixture = try makeFixture()
         defer { StorageTestSupport.remove(fixture.root) }
         let id = try await fixture.store.create(project: try makeProject(fixture, "app"), name: nil)
@@ -459,8 +577,9 @@ struct SessionControlServiceTests {
 
         let response = await fixture.service.handle(.send(ControlSend(session: id, text: "/review a.swift")), from: peer())
 
-        #expect(sent(response) == false)
-        #expect(fake.prompts == ["/review a.swift"])
+        #expect(sent(response) == false, "send gave \(response)")
+        // The slash text is sent as text, labelled as a control message: it is no command for the composer (R8).
+        #expect(fake.prompts == ["[Message via Sylvr ctl, not from the user]\n/review a.swift"])
         #expect(fake.skills == [nil])
     }
 
@@ -528,6 +647,53 @@ struct SessionControlServiceTests {
         let response = await fixture.service.handle(.send(ControlSend(session: other, text: "hi")), from: peer(pid: 4242))
 
         #expect(failureCode(response) == .crossProject)
+    }
+
+    @Test("a peer without a pid reaches no project, even when a session exists")
+    func unidentifiedCallerReachesNothing() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "a")
+        let id = try await fixture.store.create(project: project, name: nil)
+
+        let list = summaries(await fixture.service.handle(.list, from: peer(pid: nil)))
+        let read = await fixture.service.handle(.read(ControlRead(session: id)), from: peer(pid: nil))
+        let start = await fixture.service.handle(.start(ControlStart(project: project.path)), from: peer(pid: nil))
+        let send = await fixture.service.handle(.send(ControlSend(session: id, text: "hi")), from: peer(pid: nil))
+
+        #expect(list.isEmpty)
+        #expect(failureCode(read) == .crossProject)
+        #expect(failureCode(start) == .crossProject)
+        #expect(failureCode(send) == .crossProject)
+    }
+
+    @Test("a chain read at accept time is used even when the peer has exited since")
+    func acceptTimeChainIsUsed() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let project = try makeProject(fixture, "a")
+        fixture.launcher.processIDForNextLaunch = 4242
+        let mine = try await fixture.store.create(project: project, name: nil)
+        // The service's own ancestry reader would find nothing for this pid. The chain from accept time names the session.
+        let gone = ControlPeer(uid: getuid(), pid: 9999, ancestry: [9999, 4242])
+        let service = makeService(fixture)
+
+        let list = summaries(await service.handle(.list, from: gone))
+
+        #expect(list.map(\.id) == [mine])
+    }
+
+    @Test("the data volume alias of the data root is protected (R12)")
+    func dataVolumeAliasOfDataRootIsProtected() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        // The canonical path (realpath, as the service compares it), with the data volume prefix in front of it.
+        let canonical = Project(directory: fixture.dataRoot).path
+        let alias = "/System/Volumes/Data" + canonical
+
+        let response = await fixture.service.handle(.start(ControlStart(project: alias)), from: peer())
+
+        #expect(failureCode(response) == .protectedProject)
     }
 
     // MARK: - Hosted callers: positive paths (R11, R16)

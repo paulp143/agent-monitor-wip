@@ -171,6 +171,87 @@ struct SessionStoreControlTests {
         #expect(await fixture.store.session(forAnyProcessIn: [4242]) == nil)
     }
 
+    @Test("the nearest live session of the chain wins when several match")
+    func nearestSessionWins() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        fixture.launcher.processIDForNextLaunch = 111
+        let outer = try await fixture.store.create(project: fixture.project, name: nil)
+        fixture.launcher.processIDForNextLaunch = 222
+        let inner = try await fixture.store.create(project: fixture.project, name: nil)
+
+        // The chain runs from the caller outwards: the first pid that belongs to a session is the nearest.
+        #expect(await fixture.store.session(forAnyProcessIn: [222, 111]) == inner)
+        #expect(await fixture.store.session(forAnyProcessIn: [111, 222]) == outer)
+    }
+
+    private struct SendFailure: Error {}
+
+    @Test("a send that fails leaves the session free for the next message")
+    func failedSendFreesTheSession() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.configure(sendError: SendFailure())
+
+        do {
+            try await fixture.store.send("first", to: id)
+            Issue.record("the first send should fail")
+        } catch {}
+        fake.configure(sendError: nil)
+        // A stuck turn mark would make this one busy.
+        try await fixture.store.send("second", to: id)
+    }
+
+    @Test("a turn that ends frees the session for the next message")
+    func turnEndFreesTheSession() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        try await fixture.store.send("first", to: id)
+
+        fake.emit(.turnEnded(TurnEnd(outcome: .completed)))
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { $0.event.kind == "turnEnded" }
+        }
+
+        try await fixture.store.send("second", to: id)
+    }
+
+    @Test("an exited process frees the session, and the next message resumes it")
+    func processExitFreesTheSession() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        try await fixture.store.send("first", to: id)
+
+        try exitFirstProcess(fixture)
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { isProcessExit($0.event) }
+        }
+
+        try await fixture.store.send("second", to: id)
+        #expect(fixture.launcher.handles.count == 2)
+    }
+
+    @Test("a failed launch frees the session for the next message")
+    func launchFailureFreesTheSession() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        try await fixture.store.send("first", to: id)
+
+        fake.emit(.launchFailed(LaunchFailure(message: "the process did not start")))
+        try await fixture.updates.waitUntil { updates in
+            records(updates, of: id).contains { $0.event.kind == "launchFailed" }
+        }
+
+        try await fixture.store.send("second", to: id)
+    }
+
     @Test("create with a control origin stores it in the metadata")
     func createStoresOrigin() async throws {
         let fixture = try makeFixture()

@@ -19,10 +19,14 @@ public enum ControlSocketError: Error, Sendable, Hashable {
 public struct ControlPeer: Sendable, Hashable {
     public let uid: uid_t
     public let pid: pid_t?
+    /// The process tree of `pid`, read when the connection is accepted, while the peer is still alive (R11). nil when
+    /// the server did not read it; the service then reads it itself.
+    public let ancestry: [pid_t]?
 
-    public init(uid: uid_t, pid: pid_t?) {
+    public init(uid: uid_t, pid: pid_t?, ancestry: [pid_t]? = nil) {
         self.uid = uid
         self.pid = pid
+        self.ancestry = ancestry
     }
 }
 

@@ -32,6 +32,13 @@ struct ControlCommandLineTests {
         #expect(parsed.request == .send(ControlSend(session: SessionID(uuid: session), text: "from stdin")))
     }
 
+    @Test("send after -- takes words that start with a dash as text")
+    func sendAfterTerminator() throws {
+        let parsed = try parse(["send", sessionText, "--", "run", "npm", "test", "--silent"])
+        let session = try #require(UUID(uuidString: sessionText))
+        #expect(parsed.request == .send(ControlSend(session: SessionID(uuid: session), text: "run npm test --silent")))
+    }
+
     @Test("send joins the remaining words into one text")
     func sendJoinsWords() throws {
         let parsed = try parse(["send", sessionText, "run", "the", "tests"])
@@ -137,7 +144,7 @@ struct ControlCommandLineTests {
 
         #expect(output.exitCode == 0)
         #expect(launcher.handles.last?.controls.last != nil)
-        #expect(launcher.handles.last?.prompts == ["hello from the cli"])
+        #expect(launcher.handles.last?.prompts == ["[Message via Sylvr ctl, not from the user]\nhello from the cli"])
     }
 
     @Test("ctl read prints the documented records")

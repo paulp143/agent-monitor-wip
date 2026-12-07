@@ -19,6 +19,8 @@ public struct ClaudeEventMapper: Sendable {
     /// Every `can_use_tool` request id seen in this session. A repeated id is reported as `unknown` and a host notice, so
     /// the session does not wait silently for an answer (B5).
     private var seenRequestIds: Set<String> = []
+    /// True once the duplicate-id host notice was emitted for this session.
+    private var duplicateNoticeShown = false
 
     /// Set by `noteInterruptRequested()`; a `result` with `is_error` then means the user cancelled the turn.
     private var interruptRequested = false
@@ -172,6 +174,9 @@ public struct ClaudeEventMapper: Sendable {
         // A repeated id is never shown again: its input could differ from the first request under this id. It is
         // reported, and nothing is answered automatically (B5, D15).
         guard seenRequestIds.insert(requestId).inserted else {
+            // Every repeat is dropped, but the notice is shown once per session, so a looping process cannot flood the log.
+            guard !duplicateNoticeShown else { return [unknown(value)] }
+            duplicateNoticeShown = true
             return [unknown(value), .hostNotice(AgentError(
                 message: "Claude repeated a request id. The repeated request is not shown.",
                 code: HostNoticeCode.duplicateRequestId.rawValue))]

@@ -152,6 +152,20 @@ struct ClaudeEventMapperTests {
         #expect(second.last == expected)
     }
 
+    @Test("further repeats of a request id drop the request but publish no second notice (B5)")
+    func furtherRepeatsPublishNoSecondNotice() throws {
+        let request = try #require(try ClaudeFixture.outLines("permission_allow").first {
+            $0["type"]?.stringValue == "control_request"
+        })
+        let line = ProcessLine(bytes: try request.serialized())
+        var mapper = ClaudeEventMapper()
+        _ = mapper.map(stdout: line)
+        _ = mapper.map(stdout: line)
+        let third = mapper.map(stdout: line)
+        #expect(third.map(\.kind) == ["unknown"])
+        #expect(mapper.pendingRequests.count == 1)
+    }
+
     @Test("a repeated id after the request was resolved still publishes the notice and leaves nothing pending")
     func aRepeatedIdAfterTheRequestWasResolvedStillPublishesTheNotice() throws {
         let request = try #require(try ClaudeFixture.outLines("permission_allow").first {

@@ -421,10 +421,11 @@ var pendingModelSwitches: [String: CheckedContinuation<Result<String, ClaudeSess
         }
     }
 
-    /// Reports a stalled stdin write once, and stops the session with the stall policy (B4).
+    /// Reports a stalled stdin write once, and stops the session with the stall policy (B4). A session that is already
+    /// stopping or finished gets no notice and no second stop: the user has already ended it.
     private func stdinStalled() {
         let first = state.withLock { state -> Bool in
-            guard !state.stdinStalled else { return false }
+            guard !state.stdinStalled, !state.stopPublished, !state.finished else { return false }
             state.stdinStalled = true
             return true
         }

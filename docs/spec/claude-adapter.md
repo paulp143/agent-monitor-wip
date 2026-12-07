@@ -43,6 +43,7 @@ unmapped content block.
 | `control_request`, `can_use_tool`, `tool_name == "AskUserQuestion"`, `questions` parse | `question(UserQuestion)` |
 | `control_request`, `can_use_tool`, other tools, or `questions` do not parse | `permissionRequest(...)` (never stalls Claude) |
 | `control_request`, other subtype, or no `tool_name` | `unknown` (OPEN-2) |
+| `can_use_tool` with a request id seen before in this session | `unknown` and `hostNotice(host.duplicateRequestId)`. The first request stays pending; nothing is answered (B5) |
 | `rate_limit_event` with string `rate_limit_info.status` | `rateLimit(status, limitType, resetsAt, windows, isUsingOverage)`. `resetsAt` is epoch seconds (T0, S8); `windows` from `unifiedWindows`, sorted by key, unknown keys kept |
 | `rate_limit_event` without a string status | `unknown` (no status is invented) |
 | `result` with boolean `is_error` | `turnEnded`, see Turn outcome. A `result` without `is_error` is `unknown` |
@@ -116,7 +117,9 @@ after parsing (`ClaudeInputTests`):
 
 - `processStarted` is the first event. `processExited` is the last one, then the streams finish.
 - stdout order is kept. The order of stdout and stderr lines relative to each other is not guaranteed.
-- `userMessage` is published before its write. A failed write adds `agentError(code: "host.stdinWriteFailed")`.
+- `userMessage` is published before its write. A failed write adds `hostNotice(code: "host.stdinWriteFailed")`.
+- A write that does not return within 10 s adds `hostNotice(code: "host.stdinWriteTimedOut")` once, and the session stops
+  itself with the stall policy. The write keeps its real outcome, so no line can arrive after the stop (B4).
 - `send`, `respond` and `interrupt` are queued and written one after another by one sender task. Calls made before
   `start()` wait until the session runs.
 - `stop(_:)` calls `start()` if the session was not started, so that the process is reaped and reported.

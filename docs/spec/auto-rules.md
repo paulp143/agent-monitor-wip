@@ -17,12 +17,17 @@ Source: `Core/Rules/`, `Core/Session/SessionStore.swift`, `Core/Claude/ClaudeSes
 
 1. Not a permission request, or `AskUserQuestion`: ask.
 2. Blocklist missing, unreadable or not confirmed: ask.
-3. The request matches a blocklist entry: ask. The blocklist wins over every rule.
+3. The request matches a blocklist entry: ask. The blocklist wins over every rule. A Read name entry `**/<name>` also
+   matches a Bash word whose basename matches `<name>` (B1b).
+3a. The request names the rule storage root or `rules.json` / `blocklist.json`: ask, even with an exact rule (B2).
 4. Shape guards: Bash without a string `command`, or a compound command; Read or Edit whose `file_path` is missing, relative,
    outside the project, or behind a `.`/`..` in the missing part; a dangling symlink in the missing part: ask.
 5. Project rules first, then agent-type rules, oldest first: the first rule that matches allows. The order decides only
    which rule id is logged.
 6. Otherwise ask.
+
+The evaluation runs off the store actor, on a serial queue of the rule book, with a 2 s limit (B3). When the limit is
+reached the request asks, and `host.ruleEvaluationTimedOut` is published (not logged). The late result is dropped.
 
 ## Patterns
 
@@ -43,6 +48,12 @@ is needed, so there is no gap between our reading and zsh).
 Paths are canonical (D10): the deepest existing ancestor goes through `realpath(3)`, the missing tail is appended only if
 it has no `.` or `..` and its first component is absent per `lstat(2)`. The result must lie inside the project root.
 
+**Path escapes (B1a).** In command mode a `*` never consumes a character of a word that is a path escape: an absolute
+word (`/…`), a home word (`~…`), or a word that contains `..`. A word is a run of characters between spaces and tabs,
+quotes removed; the parts split at `=`, `:` and `,` are checked too (`--file=/etc/x`, `HEAD:../x`). Literal pattern
+characters are not checked, so an exact pattern with an absolute path still matches. `cat *` does not match
+`cat /etc/hosts`, and `cat /etc/*` does not match `cat /etc/hosts`.
+
 ## Blocklist
 
 `Blocklist.draft` is compiled into Core (`draftVersion`, now 3: `Blocklist.currentDraftVersion`). It contains the privilege and system commands (`sudo`, `chmod`,
@@ -55,6 +66,9 @@ Read and Edit, plus `.git/**`, `.claude/**`, `.mcp.json` and `.github/workflows/
   reduced to its basename. An entry matches whole words starting at any word (so `nice /bin/rm` matches `rm`). A trailing
   `*` in an entry word is a prefix (`mkfs*`); a `*` word matches any number of words (`git * push`).
 - Path entries match the relative path at any depth, case-insensitively.
+- A Read entry `**/<name>` (`.env*`, `*.pem`, `id_*`) also matches a Bash command with a word whose basename matches
+  `<name>`, inside the project too (B1b). The entries are the same, so the draft version does not change. An entry with
+  a directory (`secrets/**`) does not apply to Bash words.
 - The effective list is the compiled draft plus the entries the user added. An emptied file cannot disable the draft.
 
 ## Files
@@ -72,9 +86,21 @@ Read rules:
 
 - Rules: missing means none. Unreadable (corrupt, symlink, wrong format version) means none apply, the Settings tab says so,
   and the file is kept. A save never overwrites an unreadable file (`unreadableFile`).
-- Blocklist: missing or not confirmed means unconfirmed. Unreadable means unreadable. A `draftVersion` other than the
-  current one is unconfirmed. Both fail closed: every request asks.
+- Blocklist: `missing` is a file that does not exist; `unconfirmed` is a file without a confirmation, or with another
+  `draftVersion`; `unreadable` is a damaged file. Only `confirmed` lets rules apply, every other state makes every request
+  ask (fail closed). The Settings tab shows them through `BlocklistStatus` (B6): a first start (neither file exists) is
+  "not confirmed", a file that is missing while the rules exist, or damaged, is "missing or damaged".
 - Both files are read at app start and at the start of each session, not per request (`RuleBook.reload`).
+
+## Rule storage (B2)
+
+A request that names the storage root, or a rule file, always asks, even with an exact rule. The check runs before the
+shape guards (evaluation step 3a) and covers Bash commands and the `file_path` of Read and Edit requests. The root is
+matched in these forms, all lowercased: the lexical and the canonical path, the `/System/Volumes/Data` form, the
+`/private` form of the temporary folders, and the `~` form under the home folder. A text names the root when it contains
+one of these forms (so a quoted path with spaces works), or when a path part has a component equal to the root's last
+component (`agent-monitor-whip`). A text names a rule file when a path part's basename is `rules.json` or
+`blocklist.json`, or a glob that can expand to one of them (`r*.json`, `*.json`).
 
 ## Creating a rule
 
@@ -100,6 +126,8 @@ command or an invalid pattern. "Speichern und erlauben" saves the rule, then all
   werden. Bitte selbst entscheiden.") is published, not logged. A late success is still logged; the in-flight guard in
   `ClaudeSession` makes a second answer fail with `requestNotPending`.
 - The marker is cleared by `requestResolved`, `turnEnded` and `processExited`.
+- The rule evaluation before the answer has a 2 s limit (B3). A timeout asks the user and publishes
+  `host.ruleEvaluationTimedOut`; the store stays responsive while a volume hangs.
 
 ## Control turns (D17)
 
@@ -118,3 +146,8 @@ user confirms the blocklist once more; until then no auto rule applies.
 - Interpreters and commands outside the draft are not blocked; the draft is a list, not a sandbox.
 - Time-of-check to time-of-use: the path is checked, then the tool runs.
 - Claude's own user settings (`~/.claude`) may still allow tools, so a request can be answered before it reaches the app (D13).
+- Shell globs are not expanded: `cat .e*` is not checked against the sensitive names (B1b). Only the literal text is
+  matched.
+- `id_*` also matches a name such as `id_helpers.swift`, and `*.pem` matches any PEM file. These asks are intended.
+- A word that contains `..` (including `main..dev` and URLs) never matches a wildcard, so such commands ask.
+- One hanging volume makes later evaluations of the same rule book time out to "ask" until it returns (B3).

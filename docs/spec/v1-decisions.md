@@ -36,6 +36,23 @@ When quitting, the app stops all agents cleanly. At the next start they appear a
 - The blocklist is always checked first and wins: what is on it always asks.
 - S7 presents the content of the blocklist as a draft, and the user confirms it.
 
+## D7 amendment: Phase 1, security of the auto rules (2026-12-07, issues #13, #19–#25)
+
+Decided by the user for the open points of #19 and #20:
+
+- **B1 (#19), both:** in command mode a `*` never consumes an absolute, home or parent-escape word; a Read name entry
+  (`.env*`, `*.pem`, `id_*`) also asks for a Bash word, inside the project too.
+- **B2 (#20), path boundary and data folder:** the same boundary covers wildcards, and any request that names the storage
+  root or `rules.json` / `blocklist.json` always asks, even with an exact rule. The check also covers the `file_path` of
+  Read and Edit (additive, fail closed).
+- **B6 (#24), planner decision:** a first start without any rule file is "not confirmed", not an error. A file that is
+  missing or damaged while the rules exist is "missing or damaged".
+- **B3 and B4, planner limits:** a rule evaluation is limited to 2 s and asks on timeout; a stdin write is limited to
+  10 s, then the session stops itself. Both publish a host notice.
+- **B5:** a repeated `can_use_tool` id is reported; nothing is answered automatically (D15).
+
+Changes to D7 are in `auto-rules.md`. No blocklist draft version change.
+
 ## D8: Technical framework
 - From macOS 26, Swift/SwiftUI.
 - Xcode project with three targets: App, Core framework, tests. Built via `xcodebuild`.

@@ -16,10 +16,12 @@ public enum RuleFile {
         case unreadable
     }
 
-    /// The blocklist in force. Only `confirmed` lets rules apply: `unconfirmed` (missing, no confirmation, or another
-    /// draft version) and `unreadable` both make every request ask.
+    /// The blocklist in force. Only `confirmed` lets rules apply: every other state makes every request ask. `missing`
+    /// is a file that does not exist (a first start, or a deleted file); `unconfirmed` is a file without a confirmation,
+    /// or with another draft version; `unreadable` is a damaged file (B6).
     public enum BlocklistState: Sendable, Hashable {
         case confirmed(Blocklist)
+        case missing
         case unconfirmed
         case unreadable
     }
@@ -80,7 +82,7 @@ public enum RuleFile {
     public static func loadBlocklist(in root: URL) -> BlocklistState {
         switch readFile(root.appending(path: blocklistFileName)) {
         case .missing:
-            return .unconfirmed
+            return .missing
         case .unreadable:
             return .unreadable
         case .bytes(let bytes):

@@ -41,10 +41,10 @@ import Testing
         #expect(RuleFile.loadRules(in: root) == .missing)
     }
 
-    @Test func aMissingBlocklistIsUnconfirmed() throws {
+    @Test func aMissingBlocklistIsMissing() throws {
         let root = try StorageTestSupport.makeScratchFolder()
         defer { StorageTestSupport.remove(root) }
-        #expect(RuleFile.loadBlocklist(in: root) == .unconfirmed)
+        #expect(RuleFile.loadBlocklist(in: root) == .missing)
     }
 
     @Test func aConfirmedBlocklistAppliesTheDraft() throws {

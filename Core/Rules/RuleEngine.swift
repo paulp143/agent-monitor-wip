@@ -64,11 +64,16 @@ public enum RuleEngine {
             return .ask(.blocklisted(entry))
         }
         // 3a. The rule storage always asks, even with an exact rule (B2). nil only in tests that do not concern B2.
+        // The resolved path is checked too: a symlink inside the project that points into the storage has a harmless
+        // name, but its resolved path is inside the project and names the storage root.
         if let storageGuard {
             let subject: String? = request.toolName == "Bash"
                 ? request.input["command"]?.stringValue
-                : (fileTools.contains(request.toolName) ? request.input["file_path"]?.stringValue : nil)
+                : (request.input["file_path"]?.stringValue ?? request.input["notebook_path"]?.stringValue)
             if let subject, storageGuard.names(subject) {
+                return .ask(.ruleStorage)
+            }
+            if let relativePath, storageGuard.names(relativePath) {
                 return .ask(.ruleStorage)
             }
         }

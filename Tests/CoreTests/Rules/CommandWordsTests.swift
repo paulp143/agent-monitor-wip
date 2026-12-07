@@ -15,12 +15,13 @@ import Testing
 
     @Test("absolute, home and parent words are path escapes",
           arguments: ["/etc/hosts", "~/.ssh/id_rsa", "../x", "a/../b", "--file=/etc/x", "HEAD:../x",
-                      "x,/y", "'/etc/hosts'", "main..dev", "https://example.com"])
+                      "x,/y", "'/etc/hosts'", "main..dev", "https://example.com",
+                      "-f/etc/passwd", "-I/etc", "-C/", "+@/x", "--/etc"])
     func pathEscapes(word: String) {
         #expect(CommandWords.isPathEscape(word))
     }
 
-    @Test("ordinary words are no path escape", arguments: ["src/a.swift", "./build", "-la", "a.b", "file."])
+    @Test("ordinary words are no path escape", arguments: ["src/a.swift", "./build", "-la", "a.b", "file.", "-f", "-Ibuild"])
     func ordinaryWordsAreNoPathEscape(word: String) {
         #expect(!CommandWords.isPathEscape(word))
     }

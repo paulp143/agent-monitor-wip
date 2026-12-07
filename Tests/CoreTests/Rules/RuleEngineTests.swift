@@ -130,6 +130,44 @@ import Testing
         #expect(verdict == .ask(.ruleStorage))
     }
 
+    @Test func aWriteToTheStorageAsksBeforeAnyRuleShape() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let storage = URL(filePath: project.path + "/data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let guardian = RuleStorageGuard(storageRoot: storage, home: base.path(percentEncoded: false))
+        let rules = [rule("r1", "Write", "**", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(file("Write", project.path + "/data/rules.json"), context: context(project),
+                                          rules: rules, blocklist: .draft, storageGuard: guardian)
+        #expect(verdict == .ask(.ruleStorage))
+    }
+
+    @Test func aSymlinkInsideTheProjectResolvingIntoTheStorageAsks() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let storage = URL(filePath: project.path + "/data", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let rulesFile = storage.appending(path: "rules.json")
+        try Data("{}".utf8).write(to: rulesFile)
+        // The link has a harmless name; its resolved path is inside the project and inside the storage.
+        let link = URL(filePath: project.path + "/notes.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: rulesFile)
+        let guardian = RuleStorageGuard(storageRoot: storage, home: base.path(percentEncoded: false))
+        let rules = [rule("r1", "Read", "**", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(file("Read", link.path(percentEncoded: false)), context: context(project),
+                                          rules: rules, blocklist: .draft, storageGuard: guardian)
+        #expect(verdict == .ask(.ruleStorage))
+    }
+
+    @Test func aWildcardDoesNotConsumeAPathGluedToAnOption() throws {
+        let (base, project) = try makeProject()
+        defer { StorageTestSupport.remove(base) }
+        let rules = [rule("r1", "Bash", "grep *", scope: .project(project))]
+        let verdict = RuleEngine.evaluate(bash("grep -f/etc/passwd x"), context: context(project), rules: rules,
+                                          blocklist: .draft)
+        #expect(isAsk(verdict))
+    }
+
     @Test func aSensitiveBashWordAsksInsideTheProject() throws {
         let (base, project) = try makeProject()
         defer { StorageTestSupport.remove(base) }

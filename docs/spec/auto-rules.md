@@ -29,6 +29,9 @@ Source: `Core/Rules/`, `Core/Session/SessionStore.swift`, `Core/Claude/ClaudeSes
 
 The evaluation runs off the store actor, on a serial queue of the rule book, with a 2 s limit (B3). When the limit is
 reached the request asks, and `host.ruleEvaluationTimedOut` is published (not logged). The late result is dropped.
+At most 16 evaluations are admitted to the queue at once (not yet finished). A request past that bound asks at once and is
+not queued, so a hanging volume cannot pile up work; the queue drains when the hung call returns.
+The timer runs on a dispatch queue, not as a task, so it fires even when the cooperative pool is busy.
 
 ## Patterns
 
@@ -51,7 +54,7 @@ it has no `.` or `..` and its first component is absent per `lstat(2)`. The resu
 
 **Path escapes (B1a).** In command mode a `*` never consumes a character of a word that is a path escape: an absolute
 word (`/…`), a home word (`~…`), or a word that contains `..`. A word is a run of characters between spaces and tabs,
-quotes removed; the parts split at `=`, `:` and `,` are checked too (`--file=/etc/x`, `HEAD:../x`). Literal pattern
+quotes removed; the parts split at `=`, `:` and `,` are checked too (`--file=/etc/x`, `HEAD:../x`). A part that starts with option marks (`-`, `+`, `@`, `%`), has at most one letter after them, and then `/` or `~` is an escape too (`-f/etc/passwd`, `-I/etc`). A relative `-x/y` is refused the same way; that only makes the request ask. Literal pattern
 characters are not checked, so an exact pattern with an absolute path still matches. `cat *` does not match
 `cat /etc/hosts`, and `cat /etc/*` does not match `cat /etc/hosts`.
 

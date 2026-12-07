@@ -85,8 +85,8 @@ public struct Blocklist: Sendable, Hashable {
 
     /// The words of a command, lowercased and reduced to their basenames.
     static func commandWords(_ command: String) -> [String] {
-        command.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).compactMap { raw -> String? in
-            var word = raw.filter { $0 != "'" && $0 != "\"" }
+        CommandWords.split(command.lowercased()).compactMap { raw -> String? in
+            var word = raw
             if word.hasPrefix("=") {
                 word.removeFirst()
             }

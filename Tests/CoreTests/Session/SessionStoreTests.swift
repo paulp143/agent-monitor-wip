@@ -1566,4 +1566,50 @@ struct SessionStoreTests {
         #expect(requestIndex < textIndex)
         #expect(fake.autoAllows == [FakeAgentSession.AutoAllow(requestId: "p1", ruleId: "r1")])
     }
+
+    @Test("an older window is read before an offset of the log")
+    func olderTranscriptReadsBeforeOffset() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.assistantText(AssistantText(text: "first")))
+        fake.emit(.assistantText(AssistantText(text: "second")))
+        try await fixture.updates.waitUntil { self.records($0, of: id).count >= 2 }
+
+        let url = fixture.directory.logURL(for: id)
+        let all = try SessionLogReader.read(url: url).records
+        let bytes = try Data(contentsOf: url)
+        // The log ends with a newline; the last line starts after the newline before it.
+        let lastLineStart = try #require(bytes.dropLast().lastIndex(of: 0x0A)) + 1
+        let window = try await fixture.store.olderTranscript(id, before: lastLineStart)
+
+        #expect(window.records == Array(all.dropLast()))
+        #expect(window.end == lastLineStart)
+    }
+
+    @Test("an older window of an unknown session throws unknownSession")
+    func olderTranscriptUnknownSessionThrows() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = SessionID()
+        await #expect(throws: SessionStoreError.unknownSession(id)) {
+            _ = try await fixture.store.olderTranscript(id, before: 1)
+        }
+    }
+
+    @Test("the tail size of a chat can be given")
+    func transcriptHonoursTailBytes() async throws {
+        let fixture = try makeFixture()
+        defer { StorageTestSupport.remove(fixture.root) }
+        let id = try await fixture.store.create(project: fixture.project, name: nil)
+        let fake = try #require(fixture.launcher.handles.first)
+        fake.emit(.assistantText(AssistantText(text: "first")))
+        fake.emit(.assistantText(AssistantText(text: "second")))
+        try await fixture.updates.waitUntil { self.records($0, of: id).count >= 2 }
+
+        let contents = try await fixture.store.transcript(id, tailBytes: 1).contents
+        #expect(contents.truncatedHead)
+        #expect(contents.records.count <= 1)
+    }
 }

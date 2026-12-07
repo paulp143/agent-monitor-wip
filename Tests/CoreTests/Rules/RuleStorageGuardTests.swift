@@ -107,4 +107,20 @@ import Testing
         defer { StorageTestSupport.remove(base) }
         #expect(guardian.names("\(rootPath(root))/sessions/a.jsonl"))
     }
+
+    @Test("the app settings file is named")
+    func theAppSettingsFileIsNamed() throws {
+        let (base, _, guardian) = try makeGuard()
+        defer { StorageTestSupport.remove(base) }
+        #expect(guardian.names("cat app-settings.json"))
+        #expect(guardian.names("cp x ./APP-SETTINGS.JSON"))
+        #expect(guardian.names("cat app-*.json"))
+    }
+
+    @Test("another settings file is not named")
+    func anotherSettingsFileIsNotNamed() throws {
+        let (base, _, guardian) = try makeGuard()
+        defer { StorageTestSupport.remove(base) }
+        #expect(!guardian.names("cat .claude/settings.json"))
+    }
 }

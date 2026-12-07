@@ -8,7 +8,7 @@ public struct RuleStorageGuard: Sendable, Hashable {
     let rootForms: [String]
     /// Lowercased last component of the storage root (`agent-monitor-whip`). Empty disables the component check.
     let rootName: String
-    static let fileNames = [RuleFile.rulesFileName, RuleFile.blocklistFileName]
+    static let fileNames = [RuleFile.rulesFileName, RuleFile.blocklistFileName, AppSettingsFile.fileName]
 
     public init(storageRoot: URL, home: String) {
         let lexical = Self.withoutTrailingSlash(storageRoot.standardizedFileURL.path(percentEncoded: false))

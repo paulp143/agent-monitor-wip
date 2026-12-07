@@ -20,7 +20,8 @@ Source: `Core/Rules/`, `Core/Session/SessionStore.swift`, `Core/Claude/ClaudeSes
 2. Blocklist missing, unreadable or not confirmed: ask.
 3. The request matches a blocklist entry: ask. The blocklist wins over every rule. A Read name entry `**/<name>` also
    matches a Bash word whose basename matches `<name>` (B1b).
-3a. The request names the rule storage root or `rules.json` / `blocklist.json`: ask, even with an exact rule (B2).
+3a. The request names the rule storage root or `rules.json` / `blocklist.json` / `app-settings.json`: ask, even with an
+   exact rule (B2). `app-settings.json` holds the claude path (S1): a rewritten path would run at the next launch.
 4. Shape guards: Bash without a string `command`, or a compound command; Read or Edit whose `file_path` is missing, relative,
    outside the project, or behind a `.`/`..` in the missing part; a dangling symlink in the missing part: ask.
 5. Project rules first, then agent-type rules, oldest first: the first rule that matches allows. The order decides only
@@ -104,7 +105,7 @@ matched in these forms, all lowercased: the lexical and the canonical path, the 
 `/private` form of the temporary folders, and the `~` form under the home folder. A text names the root when it contains
 one of these forms (so a quoted path with spaces works), or when a path part has a component equal to the root's last
 component (`agent-monitor-whip`). A text names a rule file when a path part's basename is `rules.json` or
-`blocklist.json`, or a glob that can expand to one of them (`r*.json`, `*.json`).
+`blocklist.json` or `app-settings.json`, or a glob that can expand to one of them (`r*.json`, `*.json`).
 
 ## Creating a rule
 

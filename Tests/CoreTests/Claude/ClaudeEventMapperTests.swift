@@ -412,4 +412,16 @@ struct ClaudeEventMapperTests {
         #expect(unknown.resetsAt == nil)
         #expect(limit.windows.count == 3)
     }
+
+    @Test("a Write request carries its file path (B7, recorded with Claude 2.1.318)")
+    func aWriteRequestCarriesItsFilePath() throws {
+        let events = try Self.stdoutEvents("file_write")
+        let requests = events.compactMap { event -> PermissionRequest? in
+            if case .permissionRequest(let request) = event { return request }
+            return nil
+        }
+        let write = try #require(requests.first { $0.toolName == "Write" })
+        #expect(write.input["file_path"]?.stringValue?.hasSuffix("/notes.txt") == true)
+        #expect(write.input["content"]?.stringValue == "hello")
+    }
 }

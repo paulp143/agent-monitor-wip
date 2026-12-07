@@ -57,7 +57,8 @@ unmapped content block.
 attached only if the line holds exactly one `tool_result` block.
 
 `FileEdit`: Edit only, as `FileEdit(path: file_path, [TextReplacement(old_string, new_string)])`. Write and MultiEdit give
-`[]` until a recording shows their input (OPEN-1).
+`[]` (OPEN-1). The Write input is recorded (`file_path`, `content`; `file_write.ndjson`). Claude 2.1.318 did not offer
+MultiEdit: the `file_multiedit` scenario got an Edit request instead, so there is no MultiEdit recording.
 
 `TurnEnd` fields are copied from the result: `subtype`, `stop_reason`, `terminal_reason`, `result` (as `resultText`,
 absent in cancel), `errors` (only if every element is a string, OPEN-6), `total_cost_usd`, `duration_ms`,
@@ -140,7 +141,8 @@ after parsing (`ClaudeInputTests`):
 
 Decisions and assumptions. Each is either decided or safe to build with the default shown.
 
-1. **Write and MultiEdit input shapes** (decided): Edit only. No recording exists for the others.
+1. **Write and MultiEdit input shapes** (decided): Edit only. Write's input is recorded (`file_path`, `content`). MultiEdit
+   is not offered by Claude 2.1.318, so its input shape stays unknown until a version offers it.
 2. **Other `control_request` subtypes** (hooks, MCP): none recorded. Default: `unknown`. Claude may wait for an answer. Needs a recording.
 3. **Interrupt while a request is pending or a tool runs**: only recorded during streamed text. Default: no special handling; the sweep in the permission flow covers it.
 4. **`rateLimit.resetsAt` unit** (seconds or milliseconds): the recordings redact it. Default: `nil`.

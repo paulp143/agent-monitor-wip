@@ -10,7 +10,8 @@ Source: `Core/Rules/`, `Core/Session/SessionStore.swift`, `Core/Claude/ClaudeSes
 - Only permission requests. Questions (`AskUserQuestion`) always ask.
 - Tools with a rule: `Bash` (command pattern), `Read` and `Edit` (relative path pattern), and the name-only tools `Task`,
   `TodoWrite`, `BashOutput` (no pattern). `Write`, `MultiEdit`, `NotebookEdit`, `Glob`, `Grep` and every other tool get
-  no rule, because their input field is not recorded yet (S7 OPEN-1; a later verification run may add them).
+  no rule. Write's input is recorded now (`file_path`, B7), but no rule shape exists for it yet. MultiEdit is not offered
+  by Claude 2.1.318 (S7 OPEN-1).
 - Not in S7: deny rules, rule editing (delete and create again), `updatedInput`, agy, notification buttons (D14).
 
 ## Evaluation order (`RuleEngine.evaluate`)

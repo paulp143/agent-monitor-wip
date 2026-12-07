@@ -296,4 +296,146 @@ struct SessionLogTests {
         #expect(try SessionLogReader.read(url: url).truncatedHead == false)
         #expect(try SessionLogReader.read(url: url, maxBytes: 1_000_000).truncatedHead == false)
     }
+
+    /// A log with `count` records, one line each, and the offset of every line start.
+    private func makeLog(_ url: URL, count: Int) throws -> (lines: [Data], offsets: [Int]) {
+        let lines = try (0..<count).map { try EventLogCoding.encodeLine(record($0)) + Data([0x0A]) }
+        FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: lines.reduce(Data(), +))
+        var offsets: [Int] = []
+        var offset = 0
+        for line in lines {
+            offsets.append(offset)
+            offset += line.count
+        }
+        return (lines, offsets)
+    }
+
+    @Test("a tail reports the offset of its first complete line")
+    func tailReportsHeadOffset() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, offsets) = try makeLog(url, count: 5)
+        let lastLength = lines[4].count
+
+        #expect(try SessionLogReader.read(url: url, maxBytes: lastLength + 10).headOffset == offsets[4])
+        #expect(try SessionLogReader.read(url: url, maxBytes: lastLength).headOffset == offsets[4])
+        #expect(try SessionLogReader.read(url: url).headOffset == 0)
+    }
+
+    @Test("a window before an offset holds the complete lines in front of it")
+    func windowBeforeOffsetReturnsCompleteLines() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, offsets) = try makeLog(url, count: 5)
+        let window = try SessionLogReader.readWindow(
+            url: url, end: offsets[4], maxBytes: lines[2].count + lines[3].count + 5
+        )
+
+        #expect(window.records == [record(2), record(3)])
+        #expect(window.skippedLines == 0)
+        #expect(window.start == offsets[2])
+        #expect(window.end == offsets[4])
+        #expect(window.hasOlder)
+    }
+
+    @Test("a window that reaches the start of the log has no older lines")
+    func windowAtFileStartHasNoOlder() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (_, offsets) = try makeLog(url, count: 5)
+        let window = try SessionLogReader.readWindow(url: url, end: offsets[2])
+
+        #expect(window.records == [record(0), record(1)])
+        #expect(window.start == 0)
+        #expect(!window.hasOlder)
+    }
+
+    @Test("an end of 0 is an empty window at the start")
+    func windowEndZeroIsEmpty() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        _ = try makeLog(url, count: 2)
+        let window = try SessionLogReader.readWindow(url: url, end: 0)
+
+        #expect(window == SessionLogWindow(records: [], skippedLines: 0, start: 0, end: 0))
+    }
+
+    @Test("a window ignores bytes appended after its end")
+    func windowIgnoresLaterBytes() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, offsets) = try makeLog(url, count: 3)
+        let before = try SessionLogReader.readWindow(url: url, end: offsets[2])
+        let extra = try EventLogCoding.encodeLine(record(9)) + Data([0x0A])
+        try (lines.reduce(Data(), +) + extra).write(to: url)
+
+        #expect(try SessionLogReader.readWindow(url: url, end: offsets[2]) == before)
+    }
+
+    @Test("an end inside a line is rejected")
+    func windowRejectsOffsetNotAtLineStart() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (_, offsets) = try makeLog(url, count: 3)
+        let inside = offsets[2] + 3
+        #expect(throws: StorageError.invalidLogOffset(inside)) {
+            _ = try SessionLogReader.readWindow(url: url, end: inside)
+        }
+    }
+
+    @Test("an end past the file is rejected")
+    func windowRejectsOffsetPastEnd() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, _) = try makeLog(url, count: 2)
+        let past = lines.reduce(0) { $0 + $1.count } + 1
+        #expect(throws: StorageError.invalidLogOffset(past)) {
+            _ = try SessionLogReader.readWindow(url: url, end: past)
+        }
+    }
+
+    @Test("a line longer than the window is skipped and counted, and the cursor moves")
+    func oversizedLineIsSkippedAndCursorMoves() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, offsets) = try makeLog(url, count: 3)
+        let window = try SessionLogReader.readWindow(url: url, end: offsets[2] + lines[2].count, maxBytes: lines[2].count - 5)
+
+        #expect(window.records.isEmpty)
+        #expect(window.skippedLines == 1)
+        #expect(window.start == offsets[2])
+        #expect(window.hasOlder)
+    }
+
+    @Test("windows taken one after another give the whole log")
+    func windowsConcatenateToWholeLog() throws {
+        let folder = try StorageTestSupport.makeScratchFolder()
+        defer { StorageTestSupport.remove(folder) }
+        let url = folder.appending(path: "\(SessionID()).jsonl")
+        let (lines, _) = try makeLog(url, count: 20)
+        // Two lines always fit, so no window skips a line.
+        let maxBytes = lines.map(\.count).max()! * 2 + 10
+
+        let tail = try SessionLogReader.read(url: url, maxBytes: maxBytes)
+        var older: [AgentEventRecord] = []
+        var cursor = tail.headOffset
+        var steps = 0
+        while cursor > 0, steps < 100 {
+            let window = try SessionLogReader.readWindow(url: url, end: cursor, maxBytes: maxBytes)
+            #expect(window.skippedLines == 0)
+            older = window.records + older
+            cursor = window.start
+            steps += 1
+        }
+        #expect(older + tail.records == (try SessionLogReader.read(url: url)).records)
+        #expect(cursor == 0)
+    }
 }

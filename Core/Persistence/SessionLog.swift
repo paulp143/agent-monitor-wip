@@ -177,11 +177,14 @@ public struct SessionLogContents: Sendable, Hashable {
     public var skippedLines: Int
     /// True when only the end of the log was read (`maxBytes`). The cut line is dropped and not counted as skipped.
     public var truncatedHead: Bool
+    /// Offset of the first complete line read; 0 when the whole log was read (#8).
+    public var headOffset: Int
 
-    public init(records: [AgentEventRecord], skippedLines: Int, truncatedHead: Bool = false) {
+    public init(records: [AgentEventRecord], skippedLines: Int, truncatedHead: Bool = false, headOffset: Int = 0) {
         self.records = records
         self.skippedLines = skippedLines
         self.truncatedHead = truncatedHead
+        self.headOffset = headOffset
     }
 }
 
@@ -227,6 +230,7 @@ public enum SessionLogReader {
         let size = Int(info.st_size)
         var data: Data
         var truncatedHead = false
+        var headOffset = 0
         if size > maxBytes {
             // One byte before the cut tells whether the cut is at a line start.
             let start = size - maxBytes
@@ -235,15 +239,111 @@ public enum SessionLogReader {
             }
             let tail = try readAll(descriptor)
             let atLineStart = tail.first == 0x0A
-            data = Data(tail.dropFirst())
-            if !atLineStart {
-                data = dropFirstLine(data)
-            }
+            let afterFirst = Data(tail.dropFirst())
+            data = atLineStart ? afterFirst : dropFirstLine(afterFirst)
+            headOffset = start + (afterFirst.count - data.count)
             truncatedHead = true
         } else {
             data = try readAll(descriptor)
         }
 
+        let decoded = decodeLines(data)
+        return SessionLogContents(
+            records: decoded.records, skippedLines: decoded.skipped, truncatedHead: truncatedHead, headOffset: headOffset
+        )
+    }
+
+    /// The complete lines in `[max(0, end - maxBytes), end)` (#8). `end` must be 0 or follow a newline. A line cut by
+    /// the window start is dropped and the window starts after it. A single line longer than `maxBytes` is skipped
+    /// whole and counted, so the cursor always moves.
+    /// - Throws: `StorageError.invalidLogOffset` if `end` is past the file or not at a line start; open and read errors
+    ///   as in `read`.
+    public static func readWindow(url: URL, end: Int, maxBytes: Int = tailBytes) throws(StorageError) -> SessionLogWindow {
+        let path = url.path(percentEncoded: false)
+        let descriptor = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            let code = errno
+            if code == ELOOP {
+                throw .symlinkRefused(path: path)
+            }
+            throw .systemCallFailed(call: "open", errno: code)
+        }
+        defer { Darwin.close(descriptor) }
+
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            throw .systemCallFailed(call: "fstat", errno: errno)
+        }
+        let size = Int(info.st_size)
+        guard end >= 0, end <= size else { throw .invalidLogOffset(end) }
+        guard end > 0 else { return SessionLogWindow(records: [], skippedLines: 0, start: 0, end: 0) }
+        guard try readRange(descriptor, from: end - 1, count: 1).first == 0x0A else {
+            throw .invalidLogOffset(end)
+        }
+
+        let low = max(0, end - max(1, maxBytes))
+        var start = low
+        var data: Data
+        if low == 0 {
+            data = try readRange(descriptor, from: 0, count: end)
+        } else {
+            // The byte before `low` tells whether `low` is a line start.
+            let chunk = try readRange(descriptor, from: low - 1, count: end - low + 1)
+            if chunk.first == 0x0A {
+                data = Data(chunk.dropFirst())
+            } else {
+                let body = chunk.dropFirst()
+                let last = body.index(before: body.endIndex)
+                // The only newline in the window ends the line that is too long: skip it, the cursor moves.
+                guard let newline = body.firstIndex(of: 0x0A), newline < last else {
+                    return SessionLogWindow(
+                        records: [], skippedLines: 1, start: try lineStart(descriptor, before: low), end: end
+                    )
+                }
+                let after = body.index(after: newline)
+                start = low + (after - body.startIndex)
+                data = Data(body[after...])
+            }
+        }
+        let decoded = decodeLines(data)
+        return SessionLogWindow(records: decoded.records, skippedLines: decoded.skipped, start: start, end: end)
+    }
+
+    /// Exactly `count` bytes at `offset` with pread(2); fewer only at the end of the file.
+    private static func readRange(_ descriptor: Int32, from offset: Int, count: Int) throws(StorageError) -> Data {
+        guard count > 0 else { return Data() }
+        var data = Data(count: count)
+        var done = 0
+        while done < count {
+            let read = data.withUnsafeMutableBytes { buffer in
+                Darwin.pread(descriptor, buffer.baseAddress! + done, count - done, off_t(offset + done))
+            }
+            if read < 0 {
+                if errno == EINTR { continue }
+                throw .systemCallFailed(call: "pread", errno: errno)
+            }
+            if read == 0 { break }
+            done += read
+        }
+        return Data(data.prefix(done))
+    }
+
+    /// The start of the line that contains the byte before `offset`: after the previous newline, or 0.
+    private static func lineStart(_ descriptor: Int32, before offset: Int) throws(StorageError) -> Int {
+        var upper = offset
+        while upper > 0 {
+            let lower = max(0, upper - 65_536)
+            let chunk = try readRange(descriptor, from: lower, count: upper - lower)
+            if let newline = chunk.lastIndex(of: 0x0A) {
+                return lower + (newline - chunk.startIndex) + 1
+            }
+            upper = lower
+        }
+        return 0
+    }
+
+    /// Decodes the newline-terminated lines of `data`. Undecodable lines and a torn last line are counted as skipped.
+    private static func decodeLines(_ data: Data) -> (records: [AgentEventRecord], skipped: Int) {
         var records: [AgentEventRecord] = []
         var skipped = 0
         var lineStart = data.startIndex
@@ -257,7 +357,7 @@ public enum SessionLogReader {
             // A line without its newline is torn: the writer writes the newline in the same write(2).
             skipped += 1
         }
-        return SessionLogContents(records: records, skippedLines: skipped, truncatedHead: truncatedHead)
+        return (records, skipped)
     }
 
     /// The bytes after the first newline. Without a newline nothing is left: the whole chunk is one cut line.
